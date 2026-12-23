@@ -31,6 +31,9 @@ function render(entry: Excerpt, start: number, end: number, snippet = false) {
 export function registerRecall(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "session_recall",
+    // Wrappers can persist a result (e.g. Codemode store/load) without its
+    // source, so a later edit could not invalidate that copy.
+    exposure: "model-only",
     label: "Session recall",
     description: "Search branch history by literal query (before an optional id), or read an id with character offset or 1-based image number.",
     parameters: Type.Object({
