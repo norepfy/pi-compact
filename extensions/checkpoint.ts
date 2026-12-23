@@ -238,29 +238,39 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   const focusShare = match ? 0.07 : 0;
   const scale = Math.min(remaining, (spare - evidenceBudget) /
     (BUCKETS.answer.share + BUCKETS.progress.share + focusShare));
-  const lines = [
-    ...select(evidence, "evidence", evidenceBudget),
-    ...select(pools.answer, "answer", scale * BUCKETS.answer.share),
-    ...select(pools.progress, "progress", scale * BUCKETS.progress.share),
-  ];
+  const receipts = select(evidence, "evidence", evidenceBudget);
+  const answers = select(pools.answer, "answer", scale * BUCKETS.answer.share);
+  const progress = select(pools.progress, "progress", scale * BUCKETS.progress.share);
+  let lines = [...receipts, ...answers, ...progress];
   if (match && !lines.some(line => line.order === match!.order &&
       (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
     const room = Math.floor(scale * focusShare) - match.label.length;
     if (room >= 48) lines.push({...match, text:render(match,room)});
   }
-  // A short follow-up can leave a nearly fitting task outside the suffix.
-  // Trade low-ranked logs only when that buys the whole candidate suffix;
-  // never evict a completed answer, a selected target or the focused record.
-  let deficit = cost(candidates) + cost(lines) - available;
-  if (deficit > 0) {
-    const logs = lines.filter(l => l.priority < 2 && l.action !== undefined && l.order !== match?.order);
-    if (cost(logs) >= deficit) {
-      for (const log of logs.reverse()) {
-        lines.splice(lines.indexOf(log), 1);
-        deficit -= log.label.length + log.text.length;
-        if (deficit <= 0) break;
-      }
+  // If the normal shares displace a whole request, plan the suffix around
+  // a minimum handoff first. Logs, progress and answer detail are elastic;
+  // the latest evidence, matched actions and unsettled calls stay intact.
+  if (cost(candidates) + cost(lines) > available) {
+    const core = receipts.filter(line => line.priority >= 3);
+    const answer = answers[0];
+    if (answer) core.push({ ...answer, text: clip(answer.text, BUCKETS.answer.rest) });
+    const room = available - cost(core);
+    const suffix = requests(users, room);
+    let free = room - cost(suffix);
+    if (answer) {
+      const brief = core.at(-1)!;
+      const size = brief.text.length;
+      brief.text = clip(answer.text, size + free);
+      free -= brief.text.length - size;
     }
+    for (const line of lines) {
+      if (line === answer || core.includes(line)) continue;
+      const size = line.label.length + line.text.length;
+      if (size > free) continue;
+      core.push(line);
+      free -= size;
+    }
+    lines = core;
   }
   const visible = new Set(lines.map(line => line.order));
   let missing = 0, omitted = 0;
