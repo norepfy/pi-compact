@@ -9,6 +9,22 @@ export interface Excerpt {
   images?: { type: "image"; data: string; mimeType: string }[];
 }
 
+// Persisted JSON may not satisfy the SDK type. Never treat a broken edit as
+// an absent edit: that would expose the original text and images again.
+export function validReplacement(value: ContextEditEntry["replacement"]) {
+  if (value === null || typeof value?.content === "string") return true;
+  return Array.isArray(value?.content) && value.content.every(block => {
+    switch (block?.type) {
+      case "text": return typeof block.text === "string";
+      case "image": return typeof block.data === "string" && typeof block.mimeType === "string";
+      case "thinking": return typeof block.thinking === "string";
+      case "toolCall": return typeof block.id === "string" && typeof block.name === "string" &&
+        !!block.arguments && typeof block.arguments === "object" && !Array.isArray(block.arguments);
+      default: return false;
+    }
+  });
+}
+
 // Use the selected branch, not getEntries(): a fork can have private siblings.
 // A later edit takes precedence even when it was appended after the cut.
 export function* history(
@@ -18,7 +34,7 @@ export function* history(
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
     if (e.type === "context_edit") {
-      if (!edits.has(e.targetId)) edits.set(e.targetId, e.replacement);
+      if (!edits.has(e.targetId)) edits.set(e.targetId, validReplacement(e.replacement) ? e.replacement : null);
       continue;
     }
     if (i >= end) continue;

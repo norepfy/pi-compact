@@ -84,15 +84,19 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   const needle = focus.trim().toLowerCase();
   const pools: Record<Bucket, RecordLine[]> = { user: [], answer: [], progress: [], evidence: [] };
   let match: RecordLine | undefined;
+  let userMatch: { order: number; at: number } | undefined;
   let order = 0;
   for (const item of history(branch, end, role => role !== "calls" || !!needle || pools.evidence.length < 8)) {
     const kind = bucket(item.role);
     const pool = pools[kind];
     const text = item.prose || item.text;
     const i = order++;
-    if (needle && !match) {
+    if (needle && !match && !userMatch) {
       const pos = item.text.toLowerCase().indexOf(needle);
-      if (pos >= 0) match = { order:i, label:label(item), text:item.text.slice(Math.max(0,pos-32),pos+Math.max(140,needle.length)), priority:0 };
+      // A separate focused user fragment could bypass the gap filter
+      // or sever "do not" from its action. Only shift an existing excerpt.
+      if (pos >= 0 && kind === "user") userMatch = {order:i, at:pos};
+      else if (pos >= 0) match = { order:i, label:label(item), text:item.text.slice(Math.max(0,pos-32),pos+Math.max(140,needle.length)), priority:0 };
     }
     // Inspect bounded ends, never parse a large log as a whole.
     const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
@@ -108,6 +112,14 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   for (const kind of Object.keys(BUCKETS) as Bucket[]) {
     const extra = kind === "user" && !match ? 0.07 : 0;
     lines.push(...select(pools[kind], kind, remaining * (BUCKETS[kind].share + extra)));
+  }
+  if (userMatch) {
+    const source = pools.user.find(line => line.order === userMatch.order);
+    const kept = lines.find(line => line.order === userMatch.order);
+    if (source && kept && source.anchor === undefined && !grant.test(source.text) &&
+        !kept.text.toLowerCase().includes(needle)) {
+      kept.text = excerpt(source.text, kept.text.length, userMatch.at);
+    }
   }
   if (match) {
     const room = Math.floor(remaining * 0.07) - match.label.length;

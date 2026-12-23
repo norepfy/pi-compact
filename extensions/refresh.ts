@@ -1,10 +1,11 @@
-import type { ContextEditEntry, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ContextEditEntry, ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { checkpoint } from "./checkpoint.ts";
+import { validReplacement } from "./history.ts";
 
 export function registerRefresh(pi: ExtensionAPI): void {
-  // An append-only edit object fixes its entire ancestry, unlike an ID across
-  // sessions. Ordinary turns after it need not read the archived transcript.
-  const refreshed = new WeakMap<ContextEditEntry, string>();
+  // Rebuild once even without later edits: a resumed checkpoint may come
+  // from an older renderer. Immutable branch entries, not IDs, scope the cache.
+  const refreshed = new WeakMap<SessionEntry, string>();
 
   pi.on("context", ({ messages }, { sessionManager }) => {
     if (!messages.some(m => m.role === "compactionSummary")) return;
@@ -19,7 +20,8 @@ export function registerRefresh(pi: ExtensionAPI): void {
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
     const details = entry?.details as { piCompact?: number; limit?: number; focus?: string } | undefined;
-    if (!entry || !edits.size || details?.piCompact !== 1) return;
+    if (!entry || details?.piCompact !== 1) return;
+    const cut = entry;
 
     const omit = () => ({ messages: messages.filter(m => m.role !== "compactionSummary") });
     try {
@@ -31,24 +33,22 @@ export function registerRefresh(pi: ExtensionAPI): void {
       }
 
       // The first remaining edit is the newest one affecting the prefix.
-      const edit = edits.values().next().value;
-      if (!edit) return;
-      let summary = refreshed.get(edit);
+      const key = edits.values().next().value ?? cut;
+      let summary = refreshed.get(key);
       if (summary === undefined) {
         const { limit, focus } = details;
         if (typeof limit !== "number" || !Number.isFinite(limit)) return omit();
         for (const { replacement } of edits.values()) {
-          if (replacement !== null && typeof replacement?.content !== "string" && !Array.isArray(replacement?.content)) {
-            return omit();
-          }
+          if (!validReplacement(replacement)) return omit();
         }
-        const branch = sessionManager.getBranch(edit.id);
+        const branch = sessionManager.getBranch(key.id);
         const end = branch.findIndex(e => e.id === keep);
         if (end < 0) return omit();
         summary = checkpoint(branch, end, limit, focus);
         if (!summary) return omit();
-        refreshed.set(edit, summary);
+        refreshed.set(key, summary);
       }
+      if (summary === cut.summary) return;
       return { messages: messages.map(m => m.role === "compactionSummary" ? { ...m, summary } : m) };
     } catch {
       // Pi catches handler errors and would dispatch the stale summary.
