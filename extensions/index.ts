@@ -26,16 +26,18 @@ export default function compact(pi: ExtensionAPI) {
     const { preparation: p, branchEntries, signal } = event;
     const end = branchEntries.findIndex(e => e.id === p.firstKeptEntryId);
     if (signal.aborted || end < 0) return { cancel: true };
-    // Only halve newly discarded material (~4 chars/token). A small
-    // incremental cut must not repeatedly halve an existing handoff.
-    const removed = [...p.messagesToSummarize, ...p.turnPrefixMessages]
-      .reduce((n, m) => n + estimateTokens(m), 0);
-    const budget = Math.min((p.previousSummary?.length ?? 0) + removed * 2,
-      (ctx.model?.contextWindow ?? 65536) / 5);
+    // Even a small first cut may consist almost entirely of the task.
+    // Require a strict reduction in Pi's estimate, not a fixed compression ratio.
+    const discarded = [...p.messagesToSummarize, ...p.turnPrefixMessages];
+    const removed = discarded.reduce((n, m) => n + estimateTokens(m), Math.ceil((p.previousSummary?.length ?? 0) / 4));
+    const limit = (ctx.model?.contextWindow ?? 65536) / 5;
+    const budget = Math.min((removed - 1) * 4, limit);
     const focus = event.customInstructions?.trim().slice(0, 256);
-    const summary = checkpoint(branchEntries, end, budget, focus);
+    const protect = event.reason === "manual" && budget < limit
+      ? discarded.filter(m => m.role === "user").length : 0;
+    const summary = checkpoint(branchEntries, end, budget, focus, protect);
     if (!summary) return { cancel: true };
     return { compaction: { summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
-      details: { piCompact: 1, limit: budget, focus } } };
+      details: { piCompact: 1, limit: budget, focus, protect } } };
   });
 }

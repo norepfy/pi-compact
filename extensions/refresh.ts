@@ -52,7 +52,7 @@ export function registerRefresh(pi: ExtensionAPI): void {
       edits.delete(entry.id);
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
-    const details = entry?.details as { piCompact?: number; limit?: number; focus?: string } | undefined;
+    const details = entry?.details as { piCompact?: number; limit?: number; focus?: string; protect?: number } | undefined;
     if (!entry || details?.piCompact !== 1) return current;
     const cut = entry;
 
@@ -77,7 +77,9 @@ export function registerRefresh(pi: ExtensionAPI): void {
         const branch = sessionManager.getBranch(key.id);
         const end = branch.findIndex(e => e.id === keep);
         if (end < 0) return omit();
-        summary = checkpoint(branch, end, limit, focus);
+        const protect = details.protect ?? 0;
+        if (!Number.isSafeInteger(protect) || protect < 0) return omit();
+        summary = checkpoint(branch, end, limit, focus, protect);
         if (!summary) return omit();
         refreshed.set(key, summary);
       }

@@ -32,6 +32,7 @@ interface RecordLine {
   priority: number;
   action?: { id: string; args: string } | null;
   unresolved?: boolean;
+  gap?: boolean;
 }
 
 function label(item: Pick<Excerpt, "id" | "role" | "metadata">) {
@@ -71,7 +72,7 @@ function requests(pool: RecordLine[], budget: number) {
     // Reserve a bare gap marker if the next item's ID might not fit.
     const room = budget - item.label.length - (lines.length + 1 < pool.length ? 2 : 0);
     if (room < 1) {
-      if (budget >= 2) lines.push({ ...item, label: "\n", text: "…" });
+      if (budget >= 2) lines.push({ ...item, label: "\n", text: "…", gap: true });
       break;
     }
     let text = item.text;
@@ -79,7 +80,7 @@ function requests(pool: RecordLine[], budget: number) {
       text = text.split("\n").map(foldRun).join("\n");
     if (text.length <= room) text = quote(text);
     if (text.length > room) {
-      lines.push({ ...item, text: "…" });
+      lines.push({ ...item, text: "…", gap: true });
       break;
     }
     lines.push({ ...item, text });
@@ -162,8 +163,10 @@ function cost(lines: RecordLine[]) {
   return lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
 }
 
-export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "") {
-  const remaining = Math.min(11000, Math.floor(budget)) - HEADER.length;
+const MAX_CHARS = 11000;
+
+export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "", protect = 0) {
+  const remaining = Math.min(MAX_CHARS, Math.floor(budget)) - HEADER.length;
   if (!(remaining >= 200)) return;
   const needle = focus.trim().toLowerCase();
   const users: RecordLine[] = [];
@@ -244,7 +247,10 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   // even for unnumbered actions.
   // The latest request alone takes precedence if it needs more room.
   const evidenceLimit = remaining * BUCKETS.evidence.share;
-  const latest = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
+  // On a small manual cut also cover requests moving out of the live
+  // tail. Do not spend the whole budget on an older backlog.
+  const required = budget < MAX_CHARS ? Math.max(1, protect) : 1;
+  const latest = cost(candidates.slice(0, required)) + (users.length > required ? 2 : 0);
   // The tail gets one third of a clipped answer. Protect 80 characters
   // on both ends when possible, in addition to the source label.
   const answer = pools.answer[0];
@@ -276,7 +282,10 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     else omitted++;
   }
   const gaps = omissions(missing, omitted);
-  lines.push(...requests(users, remaining - gaps.length - cost(lines)));
+  const included = requests(users, remaining - gaps.length - cost(lines));
+  // Decline the cut if formatting alone would displace a new request.
+  if (budget < MAX_CHARS && protect && (included.length < protect || included[protect - 1].gap)) return;
+  lines.push(...included);
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
   return (HEADER + gaps + records.join("")).toWellFormed();
 }
