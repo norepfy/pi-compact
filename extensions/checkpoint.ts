@@ -29,9 +29,10 @@ interface RecordLine {
   text: string;
   priority: number;
   action?: { id: string; args: string } | null;
+  unresolved?: boolean;
 }
 
-function label(item: Excerpt) {
+function label(item: Pick<Excerpt, "id" | "role" | "metadata">) {
   const info = [item.id, item.role.slice(0, 40), item.metadata?.slice(0, 64)].filter(Boolean).join(" ");
   return "\n[" + info.replace(/[\[\]<>\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "_") + "] ";
 }
@@ -142,12 +143,23 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   let order = 0;
   const results = new Map<string, RecordLine>();
   for (const item of history(branch, end)) {
-    for (const [id, args] of item.actions ?? []) {
-      const line = results.get(id);
+    for (const call of item.calls ?? []) {
+      let line = call.resultId ? results.get(call.resultId) : undefined;
+      const action = { id: item.id, args: JSON.stringify(call.args) };
       if (line) {
-        line.action = { id: item.id, args: JSON.stringify(args) };
-        if (match?.order === line.order) match.action = line.action;
+        line.action = action;
+        if (match?.order === line.order) match.action = action;
+      } else {
+        // A crash can leave an invocation on disk without a receipt. This
+        // proves neither success nor failure. Keep it even alongside prose.
+        const source = { id: item.id, role: "call:" + call.name,
+          metadata: "status=unknown call=" + call.id };
+        line = { order: order++, label: label(source), text: "no verified result",
+          priority: 5, action, unresolved: true };
+        pools.evidence.push(line);
       }
+      // Focus can recover the receipt, never an isolated command fragment.
+      if (needle && !match && action.args.toLowerCase().includes(needle)) match = line;
     }
     const text = item.prose ?? item.text;
     const i = order++;
@@ -157,8 +169,8 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     }
     const pool = pools[bucket(item.role)];
     if (needle && !match) {
-      const pos = item.text.toLowerCase().indexOf(needle);
-      if (pos >= 0) match = { order:i, label:label(item), text:item.text.slice(Math.max(0,pos-32),pos+Math.max(140,needle.length)), priority:0 };
+      const pos = text.toLowerCase().indexOf(needle);
+      if (pos >= 0) match = { order:i, label:label(item), text:text.slice(Math.max(0,pos-32),pos+Math.max(140,needle.length)), priority:0 };
     }
     if (!text) continue;
     const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
@@ -188,13 +200,20 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   for (const kind of Object.keys(BUCKETS) as Bucket[]) {
     lines.push(...select(pools[kind], kind, remaining * BUCKETS[kind].share));
   }
-  if (match && !lines.some(line => line.order === match!.order && line.text.toLowerCase().includes(needle))) {
+  if (match && !lines.some(line => line.order === match!.order &&
+      (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
     const room = Math.floor(remaining * 0.07) - match.label.length;
     if (room >= 48) lines.push({...match, text:render(match,room)});
   }
-  const visible = new Set(lines.filter(line => line.action !== undefined).map(line => line.order));
-  const omitted = results.size - visible.size;
-  const gaps = omitted ? "\n[omitted tool results: " + omitted + "; execution history incomplete]" : "";
+  const visible = new Set(lines.map(line => line.order));
+  let missing = 0, omitted = 0;
+  for (const line of pools.evidence) {
+    if (visible.has(line.order)) continue;
+    if (line.unresolved) missing++;
+    else omitted++;
+  }
+  const gaps = (missing ? "\n[omitted unresolved calls: " + missing + "; status unknown]" : "") +
+    (omitted ? "\n[omitted tool results: " + omitted + "; execution history incomplete]" : "");
   const used = lines.reduce((sum, line) => sum + line.label.length + line.text.length, gaps.length);
   lines.push(...requests(users, remaining - used));
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);

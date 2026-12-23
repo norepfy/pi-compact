@@ -5,8 +5,8 @@ export interface Excerpt {
   role: string;
   text: string;
   prose?: string;
-  // Visible call arguments keyed by the result entry, not a globally reusable call ID.
-  actions?: Map<string, object>;
+  // A missing result ID means execution is unknown, not that the call failed.
+  calls?: { id: string; name: string; args: object; resultId?: string }[];
   metadata?: string;
   images?: { type: "image"; data: string; mimeType: string }[];
 }
@@ -46,7 +46,7 @@ export function* history(
     const batch = e.type === "message" && e.message.role === "assistant" && pending.size
       ? new Map(pending) : undefined;
     if ((e.type === "message" && e.message.role !== "toolResult") ||
-        e.type === "custom_message" || e.type === "branch_summary") pending.clear();
+        e.type === "custom_message" || e.type === "branch_summary" || e.type === "compaction") pending.clear();
     const edit = edits.get(e.id);
     if (edit === null && e.type === "message" && e.message.role === "toolResult")
       pending.set(e.message.toolCallId, null);
@@ -81,17 +81,6 @@ export function* history(
         content.filter(b => b?.type === "text").map(b => b.text).join("\n");
     const calls = role === "assistant" && want("calls") && Array.isArray(content)
       ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall") : [];
-    const actions = batch && !edit ? new Map<string, object>() : undefined;
-    if (batch && actions) {
-      const seen = new Set<string>();
-      for (const call of calls) {
-        const target = batch.get(call.id);
-        if (!target) continue;
-        if (seen.has(call.id)) actions.delete(target.id);
-        else if (target.name === call.name) actions.set(target.id, call.arguments);
-        seen.add(call.id);
-      }
-    }
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName : source;
     if (result && want("calls")) {
@@ -100,8 +89,18 @@ export function* history(
     }
     const prose = images.length ? "[images: " + images.length + "]" + (text ? "\n" + text : "") : text;
     if (calls.length) {
+      const seen = new Set<string>();
+      for (const call of calls) {
+        if (seen.has(call.id)) batch?.delete(call.id);
+        seen.add(call.id);
+      }
       yield {
-        id: e.id, role: prose ? label : "calls", images, actions, prose,
+        id: e.id, role: prose ? label : "calls", images, prose,
+        calls: calls.map(call => {
+          const result = edit ? undefined : batch?.get(call.id);
+          return { id: call.id, name: call.name, args: call.arguments,
+            resultId: result?.name === call.name ? result.id : undefined };
+        }),
         get text() {
           const raw = calls.map(c => c.name + " " + JSON.stringify(c.arguments) + " (call=" + c.id + ")");
           return [prose, ...raw].filter(Boolean).join("\n");
