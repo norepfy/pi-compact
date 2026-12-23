@@ -145,6 +145,15 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   return lines;
 }
 
+function omissions(missing: number, omitted: number) {
+  return (missing ? "\n[omitted unresolved calls: " + missing + "; status unknown]" : "") +
+    (omitted ? "\n[omitted tool results: " + omitted + "; execution history incomplete]" : "");
+}
+
+function cost(lines: RecordLine[]) {
+  return lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
+}
+
 export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "") {
   const remaining = Math.min(11000, Math.floor(budget)) - HEADER.length;
   if (!(remaining >= 200)) return;
@@ -200,7 +209,11 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   // Do not discard results before pairing. Even an old "OK" can be the
   // only receipt for a target named by the user. Bound the reference input
   // by the largest possible contiguous request suffix.
-  const targets = new Set(requests(users, remaining).flatMap(line => references(line.text)));
+  const evidence = pools.evidence;
+  const unknown = evidence.filter(line => line.unresolved).length;
+  const available = remaining - omissions(unknown, evidence.length - unknown).length;
+  const candidates = requests(users, available);
+  const targets = new Set(candidates.flatMap(line => references(line.text)));
   if (targets.size) {
     for (const line of results.values()) {
       const args = line.action?.args;
@@ -208,13 +221,25 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
         line.priority = Math.max(line.priority, 3);
     }
   }
-  const lines: RecordLine[] = [];
-  for (const kind of Object.keys(BUCKETS) as Bucket[]) {
-    lines.push(...select(pools[kind], kind, remaining * BUCKETS[kind].share));
-  }
+  // Reserve the newest complete request before allocating chatter. Keep the
+  // whole suffix if it fits beside one receipt. Reclaim unused space below.
+  const newest = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
+  const receipt = evidence.length ? BUCKETS.evidence.first + evidence[0].label.length : 0;
+  const total = cost(candidates);
+  const reserve = total + receipt <= available ? total : newest;
+  const spare = Math.max(0, available - reserve);
+  const evidenceBudget = Math.min(remaining * BUCKETS.evidence.share, spare);
+  const focusShare = match ? 0.07 : 0;
+  const scale = Math.min(remaining, (spare - evidenceBudget) /
+    (BUCKETS.answer.share + BUCKETS.progress.share + focusShare));
+  const lines = [
+    ...select(evidence, "evidence", evidenceBudget),
+    ...select(pools.answer, "answer", scale * BUCKETS.answer.share),
+    ...select(pools.progress, "progress", scale * BUCKETS.progress.share),
+  ];
   if (match && !lines.some(line => line.order === match!.order &&
       (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
-    const room = Math.floor(remaining * 0.07) - match.label.length;
+    const room = Math.floor(scale * focusShare) - match.label.length;
     if (room >= 48) lines.push({...match, text:render(match,room)});
   }
   const visible = new Set(lines.map(line => line.order));
@@ -224,10 +249,8 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     if (line.unresolved) missing++;
     else omitted++;
   }
-  const gaps = (missing ? "\n[omitted unresolved calls: " + missing + "; status unknown]" : "") +
-    (omitted ? "\n[omitted tool results: " + omitted + "; execution history incomplete]" : "");
-  const used = lines.reduce((sum, line) => sum + line.label.length + line.text.length, gaps.length);
-  lines.push(...requests(users, remaining - used));
+  const gaps = omissions(missing, omitted);
+  lines.push(...requests(users, remaining - gaps.length - cost(lines)));
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
   return (HEADER + gaps + records.join("")).toWellFormed();
 }
