@@ -36,7 +36,7 @@ export default function compact(pi: ExtensionAPI) {
     const prior = branchEntries.findLast(e => e.type === "compaction");
     const details = prior?.details as { piCompact?: number; firstUser?: string } | undefined;
     const anchor = details?.piCompact === 1 ? details.firstUser : undefined;
-    const protectFrom = event.reason === "manual" && budget < ceiling
+    const protectFrom = budget < ceiling
       ? anchor ?? prior?.firstKeptEntryId ?? prior?.id ?? branchEntries[0]?.id : undefined;
     const result = handoff(branchEntries, end, budget, focus, protectFrom);
     if (!result) return { cancel: true };

@@ -252,7 +252,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   // The latest request alone takes precedence if it needs more room.
   const evidenceLimit = remaining * BUCKETS.evidence.share;
   // Keep the prior complete user suffix and newly archived requests on
-  // small manual cuts. Count visible sources, not slots invalidated by edits.
+  // small cuts. Count visible sources, not slots invalidated by edits.
   let protect = 0;
   if (protectFrom) {
     const start = branch.findIndex(e => e.id === protectFrom);
