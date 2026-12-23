@@ -221,12 +221,9 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
         line.priority = Math.max(line.priority, 3);
     }
   }
-  // Reserve the newest complete request before allocating chatter. Keep the
-  // whole suffix if it fits beside one receipt. Reclaim unused space below.
-  const newest = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
-  const receipt = evidence.length ? BUCKETS.evidence.first + evidence[0].label.length : 0;
-  const total = cost(candidates);
-  const reserve = total + receipt <= available ? total : newest;
+  // Protect the newest request, not the entire historical backlog: older
+  // polls must not evict the last completed answer. Reclaim unused space below.
+  const reserve = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
   const spare = Math.max(0, available - reserve);
   const evidenceBudget = Math.min(remaining * BUCKETS.evidence.share, spare);
   const focusShare = match ? 0.07 : 0;
