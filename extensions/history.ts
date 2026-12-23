@@ -37,7 +37,8 @@ export function* history(
     const role = "role" in m ? m.role : "custom";
     if (role !== "user" && role !== "assistant" && role !== "toolResult" && role !== "custom") continue;
     if ("role" in m && m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error")) continue;
-    if (!want(role) && !(role === "assistant" && want("calls"))) continue;
+    const source = "role" in m && m.role === "assistant" && m.stopReason === "stop" ? "answer" : role;
+    if (!want(source) && !(role === "assistant" && want("calls"))) continue;
     if ("role" in m && m.role === "toolResult" && m.toolName === "session_recall") continue;
     const content = edit?.content ?? m.content ?? [];
     const images = typeof content === "string" ? [] : content.filter(b => b?.type === "image");
@@ -48,7 +49,7 @@ export function* history(
         .map(c => c.name + " " + JSON.stringify(c.arguments)).join("\n")
       : "";
     const label = "role" in m && m.role === "toolResult"
-      ? (m.isError ? "error:" : "tool:") + m.toolName : role;
+      ? (m.isError ? "error:" : "tool:") + m.toolName : source;
     if (text || calls || images.length) yield {
       id: e.id, role: text || images.length ? label : "calls", images,
       text: [images.length ? "[images: " + images.length + "]" : "", text, calls].filter(Boolean).join("\n"), prose: text,

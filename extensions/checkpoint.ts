@@ -14,9 +14,12 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   const limit = Math.min(11_000, Math.floor(budget));
   if (limit < header.length + 200) return;
   const remaining = limit - header.length;
-  const quotas = { user: 0.41, assistant: 0.25, evidence: 0.17, focus: 0.07, origin: 0.10 };
-  const lines: string[] = [];
   const needle = focus.trim().toLowerCase();
+  // A completed answer is the model's own handoff. Progress messages and
+  // tool output from the next task must not displace it.
+  const quotas = { user: 0.41, answer: 0.14, progress: needle ? 0.11 : 0.18,
+    evidence: 0.17, focus: needle ? 0.07 : 0, origin: 0.10 };
+  const lines: string[] = [];
   let first: Excerpt | undefined;
   const users = new Set<string>();
 
@@ -32,7 +35,8 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
 
   function want(role: string) {
     if (role === "user" || (needle && quotas.focus * remaining > 100)) return true;
-    const bucket = role === "assistant" || role === "custom" ? "assistant" : "evidence";
+    if (role === "answer") return quotas.answer * remaining >= 50;
+    const bucket = role === "assistant" || role === "custom" ? "progress" : "evidence";
     return quotas[bucket] * remaining >= 50;
   }
   for (const item of history(branch, end, want)) {
@@ -40,7 +44,9 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
       first = item;
       add(item, "user", 3200);
     } else if (item.role === "assistant" || item.role === "branch" || item.role === "custom") {
-      add(item, "assistant", 1300, item.prose || item.text);
+      add(item, "progress", 1300, item.prose || item.text);
+    } else if (item.role === "answer") {
+      add(item, "answer", 1500);
     } else {
       add(item, "evidence", 340);
     }
