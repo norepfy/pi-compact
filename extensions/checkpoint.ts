@@ -63,13 +63,20 @@ function fitRequests(pool: RecordLine[], budget: number) {
   const lines: RecordLine[] = [];
   const templates = new Set<string>();
   const seen = new Set<string>();
+  let gap = false;
   for (const item of pool) {
     const raw = item.text;
-    if (raw.length > capacity) return;
     if (seen.has(raw)) continue;
     seen.add(raw);
+    const permit = grant.test(raw);
     let text = raw;
-    if (crowded && raw.length > 180 && item.anchor === undefined && !grant.test(raw)) {
+    if (permit && (gap || raw.length + item.label.length > capacity)) {
+      // Keep a lookup ID, not part of a grant. Newer complete records
+      // should not lose their space because this older one cannot fit.
+      text = "…";
+      gap = true;
+    } else if (raw.length > capacity) return;
+    else if (crowded && raw.length > 180 && item.anchor === undefined && !permit) {
       const number = /\d+/.exec(raw);
       if (number) {
         const end = number.index + number[0].length;
@@ -97,20 +104,20 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   const ranked = pool.toSorted((a,b) => b.priority - a.priority);
   // Give each log shape a turn before its repetitions. A digit-normalized
   // shape is not an identity: two similar receipts may refer to different jobs.
-  const seen = new Set<string>();
-  const repeats: RecordLine[] = [];
-  const distinct = ranked.filter(item => {
-    if (kind === "user") return true;
-    const key = clip(item.text, 180).replace(/\d+/g, "#");
-    if (seen.has(key)) {
-      if (kind === "evidence") repeats.push(item);
-      return false;
+  const counts = new Map<string, number>();
+  const rounds: RecordLine[][] = [];
+  for (const item of ranked) {
+    let round = 0;
+    if (kind !== "user") {
+      const key = clip(item.text, 180).replace(/\d+/g, "#");
+      round = counts.get(key) ?? 0;
+      if (round && kind !== "evidence") continue;
+      counts.set(key,round+1);
     }
-    seen.add(key);
-    return true;
-  });
+    (rounds[round] ??= []).push(item);
+  }
   let gap = Infinity;
-  for (const item of distinct.concat(repeats)) {
+  for (const item of rounds.flat()) {
     const room = Math.floor(budget) - item.label.length;
     if (room < 48) {
       gap = Math.min(gap, item.order);
