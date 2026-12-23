@@ -26,11 +26,12 @@ export default function compact(pi: ExtensionAPI) {
     const { preparation: p, branchEntries, signal } = event;
     const end = branchEntries.findIndex(e => e.id === p.firstKeptEntryId);
     if (signal.aborted || end < 0) return { cancel: true };
-    // Keep Pi's tool-safe cut and model-specific recent-token policy. Limit
-    // excerpts to half the discarded estimate at Pi’s ~4 chars/token.
+    // Only halve newly discarded material (~4 chars/token). A small
+    // incremental cut must not repeatedly halve an existing handoff.
     const removed = [...p.messagesToSummarize, ...p.turnPrefixMessages]
-      .reduce((n, m) => n + estimateTokens(m), 0) + Math.ceil((p.previousSummary?.length ?? 0) / 4);
-    const budget = Math.min(removed * 2, (ctx.model?.contextWindow ?? 65536) / 5);
+      .reduce((n, m) => n + estimateTokens(m), 0);
+    const budget = Math.min((p.previousSummary?.length ?? 0) + removed * 2,
+      (ctx.model?.contextWindow ?? 65536) / 5);
     const focus = event.customInstructions?.trim().slice(0, 256);
     const summary = checkpoint(branchEntries, end, budget, focus);
     if (!summary) return { cancel: true };

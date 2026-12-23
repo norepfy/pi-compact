@@ -8,6 +8,7 @@ const BUCKETS = {
   evidence: { share: 0.20, first: 480,  rest: 320 },
 };
 type Bucket = keyof typeof BUCKETS;
+const RECEIPT_MIN = 80;
 
 function bucket(role: string): Bucket {
   if (role === "answer") return role;
@@ -134,10 +135,16 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
     counts.set(key, round + 1);
     (rounds[round] ??= []).push(item);
   }
-  for (const item of rounds.flat()) {
+  // Multiple targets share the space; a long receipt should not consume
+  // the slots for all later ones. Keep a usable minimum for each excerpt.
+  const ranked = rounds.flat();
+  const matched = kind === "evidence" ? ranked.filter(line => line.priority >= 3) : [];
+  const share = matched.length > 1 ?
+    Math.max(RECEIPT_MIN, Math.floor((budget - matched.reduce((n,l) => n + l.label.length, 0)) / matched.length)) : first;
+  for (const item of ranked) {
     const room = Math.floor(budget) - item.label.length;
     if (room < 48) continue;
-    const size = Math.min(room, lines.length ? rest : first);
+    const size = Math.min(room, lines.length ? rest : first, item.priority >= 3 ? share : first);
     const text = render(item, size);
     lines.push({ ...item, text });
     budget -= item.label.length + text.length;
@@ -230,47 +237,29 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     }
     for (const line of first.values()) line.priority = Math.max(line.priority, 3);
   }
-  // Protect the newest request, not the entire historical backlog: older
-  // polls must not evict the last completed answer. Reclaim unused space below.
-  const reserve = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
-  const spare = Math.max(0, available - reserve);
-  const evidenceBudget = Math.min(remaining * BUCKETS.evidence.share, spare);
+  // Plan a complete user suffix before spending on detail. Reserve a
+  // short answer and half the evidence share even for unnumbered actions.
+  // The latest request alone takes precedence if it needs more room.
+  const evidenceLimit = remaining * BUCKETS.evidence.share;
+  const latest = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
+  const answerFloor = pools.answer.length ? Math.max(0,
+    Math.min(180, remaining * BUCKETS.answer.share, available - latest)) : 0;
+  const evidenceFloor = Math.min(evidenceLimit / 2,
+    evidence.reduce((sum, line) => sum + line.label.length + RECEIPT_MIN, 0));
+  const suffix = requests(users, Math.floor(available - evidenceFloor - answerFloor));
+  const spare = Math.max(0, available - Math.max(latest, cost(suffix)));
+  const evidenceBudget = Math.min(evidenceLimit, Math.max(0, spare - answerFloor));
+  const lines = select(evidence, "evidence", evidenceBudget);
   const focusShare = match ? 0.07 : 0;
-  const scale = Math.min(remaining, (spare - evidenceBudget) /
-    (BUCKETS.answer.share + BUCKETS.progress.share + focusShare));
-  const receipts = select(evidence, "evidence", evidenceBudget);
-  const answers = select(pools.answer, "answer", scale * BUCKETS.answer.share);
-  const progress = select(pools.progress, "progress", scale * BUCKETS.progress.share);
-  let lines = [...receipts, ...answers, ...progress];
+  const extra = Math.max(0, spare - cost(lines) - answerFloor);
+  const scale = Math.min(remaining, extra / (BUCKETS.answer.share + BUCKETS.progress.share + focusShare));
+  lines.push(...select(pools.answer, "answer",
+    Math.min(remaining * BUCKETS.answer.share, answerFloor + scale * BUCKETS.answer.share)));
+  lines.push(...select(pools.progress, "progress", scale * BUCKETS.progress.share));
   if (match && !lines.some(line => line.order === match!.order &&
       (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
     const room = Math.floor(scale * focusShare) - match.label.length;
     if (room >= 48) lines.push({...match, text:render(match,room)});
-  }
-  // If the normal shares displace a whole request, plan the suffix around
-  // a minimum handoff first. Logs, progress and answer detail are elastic;
-  // the latest evidence, matched actions and unsettled calls stay intact.
-  if (cost(candidates) + cost(lines) > available) {
-    const core = receipts.filter(line => line.priority >= 3);
-    const answer = answers[0];
-    if (answer) core.push({ ...answer, text: clip(answer.text, BUCKETS.answer.rest) });
-    const room = available - cost(core);
-    const suffix = requests(users, room);
-    let free = room - cost(suffix);
-    if (answer) {
-      const brief = core.at(-1)!;
-      const size = brief.text.length;
-      brief.text = clip(answer.text, size + free);
-      free -= brief.text.length - size;
-    }
-    for (const line of lines) {
-      if (line === answer || core.includes(line)) continue;
-      const size = line.label.length + line.text.length;
-      if (size > free) continue;
-      core.push(line);
-      free -= size;
-    }
-    lines = core;
   }
   const visible = new Set(lines.map(line => line.order));
   let missing = 0, omitted = 0;
