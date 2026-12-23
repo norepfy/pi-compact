@@ -163,7 +163,7 @@ function cost(lines: RecordLine[]) {
   return lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
 }
 
-const MAX_CHARS = 11000;
+export const MAX_CHARS = 11000;
 
 export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string) {
   return handoff(branch, end, budget, focus, protectFrom)?.summary;
@@ -254,7 +254,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   // Keep the prior complete user suffix and newly archived requests on
   // small manual cuts. Count visible sources, not slots invalidated by edits.
   let protect = 0;
-  if (protectFrom && budget < MAX_CHARS) {
+  if (protectFrom) {
     const start = branch.findIndex(e => e.id === protectFrom);
     if (start < 0) return;
     const span = new Set(branch.slice(start, end).map(e => e.id));

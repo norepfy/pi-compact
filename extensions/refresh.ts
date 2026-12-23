@@ -52,7 +52,7 @@ export function registerRefresh(pi: ExtensionAPI): void {
       edits.delete(entry.id);
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
-    const details = entry?.details as { piCompact?: number; limit?: number; focus?: string; protectFrom?: string } | undefined;
+    const details = entry?.details as { piCompact?: number; limit?: number; ceiling?: number; focus?: string; protectFrom?: string } | undefined;
     if (!entry || details?.piCompact !== 1) return current;
     const cut = entry;
 
@@ -69,15 +69,21 @@ export function registerRefresh(pi: ExtensionAPI): void {
       const key = edits.values().next().value ?? cut;
       let summary = refreshed.get(key);
       if (summary === undefined) {
-        const { limit, focus } = details;
-        if (typeof limit !== "number" || !Number.isFinite(limit)) return omit();
+        const { limit, ceiling = limit, focus, protectFrom } = details;
+        if (typeof limit !== "number" || !Number.isFinite(limit) ||
+            typeof ceiling !== "number" || !Number.isFinite(ceiling) || ceiling < limit) return omit();
         for (const { replacement } of edits.values()) {
           if (!validReplacement(replacement)) return omit();
         }
         const branch = sessionManager.getBranch(key.id);
         const end = branch.findIndex(e => e.id === keep);
         if (end < 0) return omit();
-        summary = checkpoint(branch, end, limit, focus, details.protectFrom);
+        // Only a new cut must shrink. A valid edit may need more space
+        // (e.g. a replaced receipt creates a separate unresolved action).
+        // Prefer the complete suffix, then show explicit gaps, never stale text.
+        const budget = edits.size ? ceiling : limit;
+        summary = checkpoint(branch, end, budget, focus, protectFrom);
+        if (!summary && protectFrom) summary = checkpoint(branch, end, budget, focus);
         if (!summary) return omit();
         refreshed.set(key, summary);
       }

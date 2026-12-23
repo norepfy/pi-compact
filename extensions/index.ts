@@ -1,5 +1,5 @@
 import { estimateTokens, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { handoff } from "./checkpoint.ts";
+import { handoff, MAX_CHARS } from "./checkpoint.ts";
 import { registerRecall } from "./recall.ts";
 import { registerRefresh } from "./refresh.ts";
 
@@ -30,17 +30,17 @@ export default function compact(pi: ExtensionAPI) {
     // Require a strict reduction in Pi's estimate, not a fixed compression ratio.
     const discarded = [...p.messagesToSummarize, ...p.turnPrefixMessages];
     const removed = discarded.reduce((n, m) => n + estimateTokens(m), Math.ceil((p.previousSummary?.length ?? 0) / 4));
-    const limit = (ctx.model?.contextWindow ?? 65536) / 5;
-    const budget = Math.min((removed - 1) * 4, limit);
+    const ceiling = Math.min(MAX_CHARS, (ctx.model?.contextWindow ?? 65536) / 5);
+    const budget = Math.min((removed - 1) * 4, ceiling);
     const focus = event.customInstructions?.trim().slice(0, 256);
     const prior = branchEntries.findLast(e => e.type === "compaction");
     const details = prior?.details as { piCompact?: number; firstUser?: string } | undefined;
     const anchor = details?.piCompact === 1 ? details.firstUser : undefined;
-    const protectFrom = event.reason === "manual" && budget < limit
+    const protectFrom = event.reason === "manual" && budget < ceiling
       ? anchor ?? prior?.firstKeptEntryId ?? prior?.id ?? branchEntries[0]?.id : undefined;
     const result = handoff(branchEntries, end, budget, focus, protectFrom);
     if (!result) return { cancel: true };
     return { compaction: { summary: result.summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
-      details: { piCompact: 1, limit: budget, focus, protectFrom, firstUser: result.firstUser } } };
+      details: { piCompact: 1, limit: budget, ceiling, focus, protectFrom, firstUser: result.firstUser } } };
   });
 }
