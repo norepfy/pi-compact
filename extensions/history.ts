@@ -11,6 +11,18 @@ export interface Excerpt {
   images?: { type: "image"; data: string; mimeType: string }[];
 }
 
+// A wrapper (including Codemode) can return transformed recall output. If
+// the host truncated its nested-call log, an edit makes the origin uncertain.
+export function isRecallOutput(message: { toolName: string; nestedCalls?: {
+  complete: boolean; calls: { name: string }[];
+} }, afterEdit: boolean) {
+  if (message.toolName === "session_recall") return true;
+  const nested = message.nestedCalls;
+  if (!nested) return false;
+  return (afterEdit && !nested.complete) || !Array.isArray(nested.calls) ||
+    nested.calls.some(c => c?.name === "session_recall");
+}
+
 // Persisted JSON may not satisfy the SDK type. Never treat a broken edit as
 // an absent edit: that would expose the original text and images again.
 export function validReplacement(value: ContextEditEntry["replacement"]) {
@@ -73,7 +85,7 @@ export function* history(
     if ("role" in m && m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error")) continue;
     const source = "role" in m && m.role === "assistant" && m.stopReason === "stop" ? "answer" : role;
     if (!want(source) && !(role === "assistant" && want("calls"))) continue;
-    if ("role" in m && m.role === "toolResult" && m.toolName === "session_recall") continue;
+    if ("role" in m && m.role === "toolResult" && isRecallOutput(m, edits.size > 0)) continue;
     const content = edit?.content ?? m.content ?? [];
     const images = typeof content === "string" ? [] : content.filter(b => b?.type === "image");
     const text = typeof content === "string" ? content :

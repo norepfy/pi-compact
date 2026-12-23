@@ -18,12 +18,14 @@ function inline(value: string) {
     c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-function render(entry: Excerpt, start: number, end: number) {
+function render(entry: Excerpt, start: number, end: number, snippet = false) {
   const label = inline(entry.id) + " " + inline(entry.role.slice(0, 40));
   const metadata = entry.metadata ? " metadata=" + inline(entry.metadata.slice(0,128)) : "";
   // Quote after slicing: offsets always refer to the original UTF-16 text.
   const body = entry.text.slice(start, end).replace(/\r\n|[\r\n\v\f\u0085\u2028\u2029]/g, "$&> ");
-  return `[${label}] offset=${start}${metadata}\n> ${body}`;
+  const left = snippet && start > 0 ? "… " : "";
+  const right = snippet && end < entry.text.length ? " …" : "";
+  return `[${label}] offset=${start}${metadata}\n> ${left}${body}${right}`;
 }
 
 export function registerRecall(pi: ExtensionAPI): void {
@@ -76,7 +78,7 @@ export function registerRecall(pi: ExtensionAPI): void {
         let stop = at + query.length + 100;
         if (splitsPair(text, start)) start--;
         if (splitsPair(text, stop)) stop++;
-        hits.push(render(entry, start, stop));
+        hits.push(render(entry, start, stop, true));
         if (hits.length === 8) {
           hits.push("Older: before=" + inline(entry.id));
           break;
