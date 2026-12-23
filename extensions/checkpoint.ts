@@ -66,8 +66,12 @@ function requests(pool: RecordLine[], budget: number) {
   const lines: RecordLine[] = [];
   const crowded = pool.reduce((sum, x) => sum + x.label.length + x.text.length, 0) > budget;
   for (const item of pool) {
-    const room = budget - item.label.length;
-    if (room < 1) break;
+    // Reserve a bare gap marker if the next item's ID might not fit.
+    const room = budget - item.label.length - (lines.length + 1 < pool.length ? 2 : 0);
+    if (room < 1) {
+      if (budget >= 2) lines.push({ ...item, label: "\n", text: "…" });
+      break;
+    }
     let text = item.text;
     if (crowded && (lines.length || text.length > room) && text.length <= 65536)
       text = text.split("\n").map(foldRun).join("\n");
@@ -77,9 +81,17 @@ function requests(pool: RecordLine[], budget: number) {
       break;
     }
     lines.push({ ...item, text });
-    budget = room - text.length;
+    budget -= item.label.length + text.length;
   }
   return lines;
+}
+
+// Mark the edges at extraction time. The focused window may fit the
+// renderer completely even though neither edge is a real message boundary.
+function focusWindow(text: string, at: number, length: number) {
+  const start = Math.max(0, at - 140);
+  const end = at + length + 140;
+  return (start ? "… " : "") + text.slice(start, end) + (end < text.length ? " …" : "");
 }
 
 function excerpt(text: string, size: number) {
@@ -170,7 +182,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     const pool = pools[bucket(item.role)];
     if (needle && !match) {
       const pos = text.toLowerCase().indexOf(needle);
-      if (pos >= 0) match = { order:i, label:label(item), text:text.slice(Math.max(0,pos-32),pos+Math.max(140,needle.length)), priority:0 };
+      if (pos >= 0) match = { order:i, label:label(item), text:focusWindow(text, pos, needle.length), priority:0 };
     }
     if (!text) continue;
     const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
