@@ -28,7 +28,7 @@ interface RecordLine {
   label: string;
   text: string;
   priority: number;
-  action?: { id: string; args: string } | null;
+  action?: { id: string; name: string; args: string } | null;
   unresolved?: boolean;
 }
 
@@ -166,7 +166,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   for (const item of history(branch, end)) {
     for (const call of item.calls ?? []) {
       let line = call.resultId ? results.get(call.resultId) : undefined;
-      const action = { id: item.id, args: JSON.stringify(call.args) };
+      const action = { id: item.id, name: call.name, args: JSON.stringify(call.args) };
       if (line) {
         line.action = action;
         if (match?.order === line.order) match.action = action;
@@ -215,10 +215,18 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   const candidates = requests(users, available);
   const targets = new Set(candidates.flatMap(line => references(line.text)));
   if (targets.size) {
+    // Promote one example of each action per target, newest first. Repeated
+    // diagnostics on that same target still compete on their own merits.
+    const promoted = new Set<string>();
     for (const line of results.values()) {
-      const args = line.action?.args;
-      if (args && references(args).some(ref => targets.has(ref)))
-        line.priority = Math.max(line.priority, 3);
+      if (!line.action) continue;
+      const {name, args} = line.action;
+      const ref = references(args).find(key => targets.has(key));
+      if (!ref) continue;
+      const key = ref + "\n" + name + "\n" + clip(args, 128).replace(/\d+/g, "#");
+      if (promoted.has(key)) continue;
+      promoted.add(key);
+      line.priority = Math.max(line.priority, 3);
     }
   }
   // Protect the newest request, not the entire historical backlog: older
@@ -238,6 +246,20 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
       (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
     const room = Math.floor(scale * focusShare) - match.label.length;
     if (room >= 48) lines.push({...match, text:render(match,room)});
+  }
+  // A short follow-up can leave a nearly fitting task outside the suffix.
+  // Trade long, unranked logs only when that buys the whole candidate suffix;
+  // never evict a completed answer, a selected target or the focused record.
+  let deficit = cost(candidates) + cost(lines) - available;
+  if (deficit > 0) {
+    const logs = lines.filter(l => l.priority === 0 && l.action !== undefined && l.order !== match?.order);
+    if (cost(logs) >= deficit) {
+      for (const log of logs.reverse()) {
+        lines.splice(lines.indexOf(log), 1);
+        deficit -= log.label.length + log.text.length;
+        if (deficit <= 0) break;
+      }
+    }
   }
   const visible = new Set(lines.map(line => line.order));
   let missing = 0, omitted = 0;
