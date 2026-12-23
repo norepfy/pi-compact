@@ -23,7 +23,7 @@ function clip(text: string, limit: number) {
 
 // Ranking only: never infer success, permission or task state from a pattern.
 const change = /\b(?:instead|supersede\w*|cancel\w*|revok\w*|correction|must|never|do not|only|approved?|pending|blocked)\b|改为|改成|撤销|取消|禁止|不能|不得|不再|仅限|必须|待办|变更|只允许|暂缓/i;
-const grant = /\b(?:approved?|permission|authori[sz](?:e|ed|ation)|allow(?:ed)?|may|go ahead|green light|consent|permitted|you can)\b|同意|授权|批准|可以|允许|放行|准许/i;
+const grant = /\b(?:approved?|approval|permission|authori[sz](?:e|ed|ation)|allow(?:ed)?|may|go ahead|green light|consent|permitted|you can)\b|同意|授权|批准|许可|可以|允许|放行|准许/i;
 const outcome = /\b(?:receipt|confirmation|transaction|completed|submitted|deployed|committed|rolled back|failed|blocked)\b|回执|收据|已完成|已执行|已提交|已发送|失败|阻塞/i;
 
 interface RecordLine {
@@ -45,46 +45,86 @@ function excerpt(text: string, size: number, anchor = -1) {
     const start = anchor - Math.floor(part / 2);
     text = text.slice(0, part) + " … " + text.slice(start, start + 2 * part - 6) + " … " + text.slice(-part);
   }
-  // Only the renderer can start a record or close Pi's summary envelope.
-  const safe = clip(text, size).replace(/([\r\n\v\f\u0085\u2028\u2029])(?=\[)/g, "$1│ ")
-    .replace(/<\/?summary>/gi, tag => "&lt;" + tag.slice(1));
-  return clip(safe, size);
+  return clip(quote(clip(text, size)), size);
 }
 
-// Repeated logs and progress polls get one slot per shape. Keep exact text
-// and the newest ID, not the normalized key. Rank first, render in time order.
-function select(pool: RecordLine[], kind: Bucket, budget: number) {
+// Only the renderer can start a record or close Pi's summary envelope.
+function quote(text: string) {
+  return text.replace(/([\r\n\v\f\u0085\u2028\u2029])(?=\[)/g, "$1│ ")
+    .replace(/<\/?summary>/gi, tag => "&lt;" + tag.slice(1));
+}
+
+// Try to keep every distinct instruction first. A long sequence of numbered
+// polls can share a literal suffix: keep each number and the newest full copy.
+// Never factor a change of direction or a potential permission this way.
+function fitRequests(pool: RecordLine[], budget: number) {
+  const capacity = budget;
+  const crowded = pool.reduce((n,x) => n + x.label.length + x.text.length, 0) > capacity;
   const lines: RecordLine[] = [];
+  const templates = new Set<string>();
   const seen = new Set<string>();
+  for (const item of pool) {
+    const raw = item.text;
+    if (raw.length > capacity) return;
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    let text = raw;
+    if (crowded && raw.length > 180 && item.anchor === undefined && !grant.test(raw)) {
+      const number = /\d+/.exec(raw);
+      if (number) {
+        const end = number.index + number[0].length;
+        const tail = raw.slice(end);
+        const template = raw.slice(0, number.index) + "0" + tail;
+        if (tail.length > 180 && templates.has(template)) text = raw.slice(0,end) + " …";
+        else templates.add(template);
+      }
+    }
+    text = quote(text);
+    budget -= item.label.length + text.length;
+    if (budget < 0) return;
+    lines.push({ ...item, text });
+  }
+  return lines;
+}
+
+function select(pool: RecordLine[], kind: Bucket, budget: number) {
+  if (kind === "user") {
+    const full = fitRequests(pool, budget);
+    if (full) return full;
+  }
+  const lines: RecordLine[] = [];
   const { first, rest } = BUCKETS[kind];
-  const ranked = pool.toSorted((a,b) => b.priority - a.priority).filter(item => {
-    // Don't deduplicate user requests by their ends: a revision can be in the middle.
-    if (kind === "user" && (item.anchor !== undefined || item.text.length > first)) return true;
-    const key = (kind === "user" ? item.text : clip(item.text, 180)).replace(/\d+/g, "#");
-    if (seen.has(key)) return false;
+  const ranked = pool.toSorted((a,b) => b.priority - a.priority);
+  // Give each log shape a turn before its repetitions. A digit-normalized
+  // shape is not an identity: two similar receipts may refer to different jobs.
+  const seen = new Set<string>();
+  const repeats: RecordLine[] = [];
+  const distinct = ranked.filter(item => {
+    if (kind === "user") return true;
+    const key = clip(item.text, 180).replace(/\d+/g, "#");
+    if (seen.has(key)) {
+      if (kind === "evidence") repeats.push(item);
+      return false;
+    }
     seen.add(key);
     return true;
   });
-
-  // Per-line caps are for contention. Clipping a routine request when there
-  // is room would create a false gap and suppress earlier instructions.
-  if (kind === "user" && ranked.reduce((n,x) => n + x.label.length + x.text.length, 0) <= budget) {
-    const full = ranked.map(x => ({ ...x, text: excerpt(x.text, Math.floor(budget)) }));
-    if (full.reduce((n,x) => n + x.label.length + x.text.length, 0) <= budget) return full;
-  }
   let gap = Infinity;
-  for (const item of ranked) {
+  for (const item of distinct.concat(repeats)) {
     const room = Math.floor(budget) - item.label.length;
     if (room < 48) {
       gap = Math.min(gap, item.order);
       continue;
     }
-    const text = excerpt(item.text, Math.min(room, lines.length ? rest : first), item.anchor);
-    if (item.text.length > text.length) gap = Math.min(gap, item.order);
+    const limit = Math.min(room, lines.length ? rest : first);
+    const clipped = kind === "user" && (item.text.length > limit || quote(item.text).length > limit);
+    if (clipped) gap = Math.min(gap, item.order);
+    // Even within a single request a permission can precede its withdrawal.
+    const text = clipped && grant.test(item.text)
+      ? "…" : excerpt(item.text, limit, item.anchor);
     lines.push({ ...item, text });
     budget -= item.label.length + text.length;
   }
-  // Never promote an old grant over a later request that didn't fit.
   return kind === "user" && gap < Infinity
     ? lines.filter(line => line.order <= gap || !grant.test(line.text))
     : lines;

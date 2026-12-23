@@ -39,7 +39,9 @@ export function* history(
     }
     if (i >= end) continue;
     const edit = edits.get(e.id);
-    if (edit === null) continue;
+    // Pi does not support replacing branch summaries or shell transcripts.
+    if (edit === null || (edit && (e.type === "branch_summary" ||
+        (e.type === "message" && e.message.role === "bashExecution")))) continue;
     if (e.type === "branch_summary") {
       yield { id: e.id, role: "branch", text: e.summary };
       continue;

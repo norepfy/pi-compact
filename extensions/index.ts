@@ -27,7 +27,7 @@ export default function compact(pi: ExtensionAPI) {
     const end = branchEntries.findIndex(e => e.id === p.firstKeptEntryId);
     if (signal.aborted || end < 0) return { cancel: true };
     // Keep Pi's tool-safe cut and model-specific recent-token policy. Limit
-    // excerpts to half of the discarded Pi estimate even on small manual cuts.
+    // excerpts to half the discarded estimate at Pi’s ~4 chars/token.
     const removed = [...p.messagesToSummarize, ...p.turnPrefixMessages]
       .reduce((n, m) => n + estimateTokens(m), 0) + Math.ceil((p.previousSummary?.length ?? 0) / 4);
     const budget = Math.min(removed * 2, (ctx.model?.contextWindow ?? 65536) / 5);
