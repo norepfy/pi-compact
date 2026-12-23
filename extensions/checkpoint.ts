@@ -28,7 +28,7 @@ interface RecordLine {
   label: string;
   text: string;
   priority: number;
-  action?: { id: string; args: object } | null;
+  action?: { id: string; args: string } | null;
 }
 
 function label(item: Excerpt) {
@@ -91,13 +91,19 @@ function render(item: RecordLine, size: number) {
   let prefix = "";
   if (item.action === null) prefix = "action=unknown ";
   else if (item.action) {
-    const args = quote(JSON.stringify(item.action.args));
+    const args = quote(item.action.args);
     const id = item.action.id;
     prefix = "action=" + (/^[\w-]{1,32}$/.test(id) ? id : "unknown") + " ";
     if (prefix.length > size / 2) prefix = "action=unknown ";
     prefix += args.length <= Math.floor(size / 3) ? args + " " : "… ";
   }
   return prefix + excerpt(item.text, size - prefix.length);
+}
+
+// Exact reference overlap is a ranking signal, not an inference that a
+// request has succeeded. Compare whole tokens: R-42 must not match R-420.
+function references(text: string) {
+  return (text.match(/[a-z0-9]+(?:[-_.:/][a-z0-9]+)*/gi) ?? []).filter(s => s.length > 1 && /\d/.test(s));
 }
 
 function select(pool: RecordLine[], kind: Bucket, budget: number) {
@@ -108,7 +114,8 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   const counts = new Map<string, number>();
   const rounds: RecordLine[][] = [];
   for (const item of pool.toSorted((a,b) => b.priority - a.priority)) {
-    const key = clip(item.text, 180).replace(/\d+/g, "#");
+    const args = item.action?.args ?? "";
+    const key = (clip(args, 128) + "\n" + clip(item.text, 180)).replace(/\d+/g, "#");
     const round = counts.get(key) ?? 0;
     if (round && kind !== "evidence") continue;
     counts.set(key, round + 1);
@@ -138,7 +145,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     for (const [id, args] of item.actions ?? []) {
       const line = results.get(id);
       if (line) {
-        line.action = { id: item.id, args };
+        line.action = { id: item.id, args: JSON.stringify(args) };
         if (match?.order === line.order) match.action = line.action;
       }
     }
@@ -156,7 +163,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     if (!text) continue;
     const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
     const priority = !pool.length ? 4 : outcome.test(sample) ? 2 : text.length <= 360 ? 1 : 0;
-    if (pool.length < 64 || priority >= 2 || match?.order === i) {
+    if (pool === pools.evidence || pool.length < 64 || priority >= 2 || match?.order === i) {
       const line: RecordLine = {order:i, label:label(item), text, priority};
       if (item.role.startsWith("tool:") || item.role.startsWith("error:")) {
         line.action = null;
@@ -164,6 +171,17 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
         results.set(item.id, line);
       }
       pool.push(line);
+    }
+  }
+  // Do not discard results before pairing. Even an old "OK" can be the
+  // only receipt for a target named by the user. Bound the reference input
+  // by the largest possible contiguous request suffix.
+  const targets = new Set(requests(users, remaining).flatMap(line => references(line.text)));
+  if (targets.size) {
+    for (const line of results.values()) {
+      const args = line.action?.args;
+      if (args && references(args).some(ref => targets.has(ref)))
+        line.priority = Math.max(line.priority, 3);
     }
   }
   const lines: RecordLine[] = [];
@@ -174,8 +192,11 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     const room = Math.floor(remaining * 0.07) - match.label.length;
     if (room >= 48) lines.push({...match, text:render(match,room)});
   }
-  const used = lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
+  const visible = new Set(lines.filter(line => line.action !== undefined).map(line => line.order));
+  const omitted = results.size - visible.size;
+  const gaps = omitted ? "\n[omitted tool results: " + omitted + "; execution history incomplete]" : "";
+  const used = lines.reduce((sum, line) => sum + line.label.length + line.text.length, gaps.length);
   lines.push(...requests(users, remaining - used));
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
-  return (HEADER + records.join("")).toWellFormed();
+  return (HEADER + gaps + records.join("")).toWellFormed();
 }

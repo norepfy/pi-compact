@@ -45,8 +45,11 @@ export function* history(
     if (i >= end) continue;
     const batch = e.type === "message" && e.message.role === "assistant" && pending.size
       ? new Map(pending) : undefined;
-    if (e.type === "message" && e.message.role !== "toolResult") pending.clear();
+    if ((e.type === "message" && e.message.role !== "toolResult") ||
+        e.type === "custom_message" || e.type === "branch_summary") pending.clear();
     const edit = edits.get(e.id);
+    if (edit === null && e.type === "message" && e.message.role === "toolResult")
+      pending.set(e.message.toolCallId, null);
     // Pi does not support replacing branch summaries or shell transcripts.
     if (edit === null || (edit && (e.type === "branch_summary" ||
         (e.type === "message" && e.message.role === "bashExecution")))) continue;
