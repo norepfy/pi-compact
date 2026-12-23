@@ -57,12 +57,24 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   const lines: RecordLine[] = [];
   const seen = new Set<string>();
   const { first, rest } = BUCKETS[kind];
-  let gap = Infinity;
-  for (const item of pool.toSorted((a,b) => b.priority - a.priority)) {
-    const room = Math.floor(budget) - item.label.length;
-    const key = clip(item.text, 180).replace(/\d+/g, "#");
-    if (seen.has(key) && item.anchor === undefined) continue;
+  const ranked = pool.toSorted((a,b) => b.priority - a.priority).filter(item => {
+    // Don't deduplicate user requests by their ends: a revision can be in the middle.
+    if (kind === "user" && (item.anchor !== undefined || item.text.length > first)) return true;
+    const key = (kind === "user" ? item.text : clip(item.text, 180)).replace(/\d+/g, "#");
+    if (seen.has(key)) return false;
     seen.add(key);
+    return true;
+  });
+
+  // Per-line caps are for contention. Clipping a routine request when there
+  // is room would create a false gap and suppress earlier instructions.
+  if (kind === "user" && ranked.reduce((n,x) => n + x.label.length + x.text.length, 0) <= budget) {
+    const full = ranked.map(x => ({ ...x, text: excerpt(x.text, Math.floor(budget)) }));
+    if (full.reduce((n,x) => n + x.label.length + x.text.length, 0) <= budget) return full;
+  }
+  let gap = Infinity;
+  for (const item of ranked) {
+    const room = Math.floor(budget) - item.label.length;
     if (room < 48) {
       gap = Math.min(gap, item.order);
       continue;
@@ -121,7 +133,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
       kept.text = excerpt(source.text, kept.text.length, userMatch.at);
     }
   }
-  if (match) {
+  if (match && !lines.some(line => line.order === match!.order && line.text.toLowerCase().includes(needle))) {
     const room = Math.floor(remaining * 0.07) - match.label.length;
     if (room >= 48) lines.push({...match, text:excerpt(match.text,room)});
   }
