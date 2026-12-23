@@ -11,6 +11,23 @@ type Bucket = keyof typeof BUCKETS;
 const RECEIPT_MIN = 80;
 const MIN_EXCERPT = 48;
 
+// Strip only a complete Codemode success envelope, after history has
+// applied edits. "Script completed" is not an outcome of the nested work.
+function checkpointText(item: Excerpt) {
+  const text = item.prose ?? item.text;
+  if (item.role !== "tool:codemode") return text;
+  const header = /^(\[images: \d+\]\n)?Script completed\r?\nWall time \d+(?:\.\d+)? seconds\r?\nOutput:\r?\n(?:\r?\n)?/.exec(text);
+  if (!header) return text;
+  let body = text.slice(header[0].length);
+  if (/^==> text 1\/\d+ <==\r?\n/.test(body))
+    body = body.replace(/^==> text \d+\/\d+ <==\r?\n/gm, "");
+  // Temporary image paths duplicate the recall pointer from history.
+  if (item.images?.length) {
+    body = body.replace(/^\[Image saved to \/tmp\/pi-codemode-[a-f0-9]{16}\.\w+ \(image\/\w+, \d+(?:\.\d+)?[A-Z]+\)\](?:\r?\n|$)/gm, "");
+  }
+  return body.trim() ? (header[1] ?? "") + body : (header[1]?.trimEnd() || "(empty)");
+}
+
 function bucket(role: string): Bucket {
   if (role === "answer") return role;
   return role === "assistant" || role === "custom" || role === "branch" ? "progress" : "evidence";
@@ -23,7 +40,7 @@ function clip(text: string, limit: number) {
 }
 
 // Ranking only: never infer success, permission or task state from a pattern.
-const outcome = /\b(?:receipt|confirmation|transaction|completed|submitted|deployed|committed|rolled back|failed|blocked)\b|回执|收据|已完成|已执行|已提交|已发送|失败|阻塞/i;
+const outcome = /\b(?:receipt|confirmation|transaction|completed|submitted|deployed|committed|rolled back|failed|blocked|traceback|exit_code"?\s*[:=]\s*[1-9]\d*|exited with (?:code|status)\s+[1-9]\d*|error\s+ts\d+|[a-z]+(?:error|exception))\b|\b(?:error|fatal):|回执|收据|已完成|已执行|已提交|已发送|失败|阻塞/i;
 
 interface RecordLine {
   order: number;
@@ -197,7 +214,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
       // Focus can recover the receipt, never an isolated command fragment.
       if (needle && !match && action.args.toLowerCase().includes(needle)) match = line;
     }
-    const text = item.prose ?? item.text;
+    const text = checkpointText(item);
     const i = order++;
     if (item.role === "user") {
       users.push({ order:i, label:label(item), text, priority:0, userId:item.id });
@@ -210,7 +227,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     }
     if (!text) continue;
     const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
-    const priority = !pool.length ? 4 : outcome.test(sample) ? 2 : text.length <= 360 ? 1 : 0;
+    const priority = !pool.length ? 4 : outcome.test(sample) ? 2 : text !== "(empty)" && text.length <= 360 ? 1 : 0;
     if (pool === pools.evidence || pool.length < 64 || priority >= 2 || match?.order === i) {
       const line: RecordLine = {order:i, label:label(item), text, priority};
       if (item.role.startsWith("tool:") || item.role.startsWith("error:")) {
