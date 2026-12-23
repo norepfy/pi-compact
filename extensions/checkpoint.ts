@@ -32,7 +32,7 @@ interface RecordLine {
   priority: number;
   action?: { id: string; args: string } | null;
   unresolved?: boolean;
-  gap?: boolean;
+  userId?: string;
 }
 
 function label(item: Pick<Excerpt, "id" | "role" | "metadata">) {
@@ -72,7 +72,7 @@ function requests(pool: RecordLine[], budget: number) {
     // Reserve a bare gap marker if the next item's ID might not fit.
     const room = budget - item.label.length - (lines.length + 1 < pool.length ? 2 : 0);
     if (room < 1) {
-      if (budget >= 2) lines.push({ ...item, label: "\n", text: "…", gap: true });
+      if (budget >= 2) lines.push({ ...item, label: "\n", text: "…", userId: undefined });
       break;
     }
     let text = item.text;
@@ -80,7 +80,7 @@ function requests(pool: RecordLine[], budget: number) {
       text = text.split("\n").map(foldRun).join("\n");
     if (text.length <= room) text = quote(text);
     if (text.length > room) {
-      lines.push({ ...item, text: "…", gap: true });
+      lines.push({ ...item, text: "…", userId: undefined });
       break;
     }
     lines.push({ ...item, text });
@@ -165,7 +165,11 @@ function cost(lines: RecordLine[]) {
 
 const MAX_CHARS = 11000;
 
-export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "", protect = 0) {
+export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string) {
+  return handoff(branch, end, budget, focus, protectFrom)?.summary;
+}
+
+export function handoff(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string) {
   const remaining = Math.min(MAX_CHARS, Math.floor(budget)) - HEADER.length;
   if (!(remaining >= 200)) return;
   const needle = focus.trim().toLowerCase();
@@ -196,7 +200,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     const text = item.prose ?? item.text;
     const i = order++;
     if (item.role === "user") {
-      users.push({ order:i, label:label(item), text, priority:0 });
+      users.push({ order:i, label:label(item), text, priority:0, userId:item.id });
       continue;
     }
     const pool = pools[bucket(item.role)];
@@ -247,9 +251,16 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   // even for unnumbered actions.
   // The latest request alone takes precedence if it needs more room.
   const evidenceLimit = remaining * BUCKETS.evidence.share;
-  // On a small manual cut also cover requests moving out of the live
-  // tail. Do not spend the whole budget on an older backlog.
-  const required = budget < MAX_CHARS ? Math.max(1, protect) : 1;
+  // Keep the prior complete user suffix and newly archived requests on
+  // small manual cuts. Count visible sources, not slots invalidated by edits.
+  let protect = 0;
+  if (protectFrom && budget < MAX_CHARS) {
+    const start = branch.findIndex(e => e.id === protectFrom);
+    if (start < 0) return;
+    const span = new Set(branch.slice(start, end).map(e => e.id));
+    while (protect < users.length && span.has(users[protect].userId!)) protect++;
+  }
+  const required = Math.max(1, protect);
   const latest = cost(candidates.slice(0, required)) + (users.length > required ? 2 : 0);
   // The tail gets one third of a clipped answer. Protect 80 characters
   // on both ends when possible, in addition to the source label.
@@ -284,8 +295,9 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   const gaps = omissions(missing, omitted);
   const included = requests(users, remaining - gaps.length - cost(lines));
   // Decline the cut if formatting alone would displace a new request.
-  if (budget < MAX_CHARS && protect && (included.length < protect || included[protect - 1].gap)) return;
+  if (protect && !included[protect - 1]?.userId) return;
   lines.push(...included);
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
-  return (HEADER + gaps + records.join("")).toWellFormed();
+  return { summary: (HEADER + gaps + records.join("")).toWellFormed(),
+    firstUser: included.findLast(line => line.userId)?.userId };
 }

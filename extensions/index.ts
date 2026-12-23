@@ -1,5 +1,5 @@
 import { estimateTokens, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { checkpoint } from "./checkpoint.ts";
+import { handoff } from "./checkpoint.ts";
 import { registerRecall } from "./recall.ts";
 import { registerRefresh } from "./refresh.ts";
 
@@ -17,9 +17,9 @@ export default function compact(pi: ExtensionAPI) {
     if (size < window * 0.9 || pi.getSettings().compaction?.enabled === false) return;
     const branch = ctx.sessionManager.getBranch();
     if (branch.at(-1)?.id !== event.toolResultEntryIds.at(-1)) return;
-    const summary = checkpoint(branch, branch.length, window / 5);
-    if (summary) return { entries: [{ type: "compaction", summary, firstKeptEntryId: null,
-      details: { piCompact: 1, limit: window / 5 } }] };
+    const result = handoff(branch, branch.length, window / 5);
+    if (result) return { entries: [{ type: "compaction", summary: result.summary, firstKeptEntryId: null,
+      details: { piCompact: 1, limit: window / 5, firstUser: result.firstUser } }] };
   });
 
   pi.on("session_before_compact", (event, ctx) => {
@@ -33,11 +33,14 @@ export default function compact(pi: ExtensionAPI) {
     const limit = (ctx.model?.contextWindow ?? 65536) / 5;
     const budget = Math.min((removed - 1) * 4, limit);
     const focus = event.customInstructions?.trim().slice(0, 256);
-    const protect = event.reason === "manual" && budget < limit
-      ? discarded.filter(m => m.role === "user").length : 0;
-    const summary = checkpoint(branchEntries, end, budget, focus, protect);
-    if (!summary) return { cancel: true };
-    return { compaction: { summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
-      details: { piCompact: 1, limit: budget, focus, protect } } };
+    const prior = branchEntries.findLast(e => e.type === "compaction");
+    const details = prior?.details as { piCompact?: number; firstUser?: string } | undefined;
+    const anchor = details?.piCompact === 1 ? details.firstUser : undefined;
+    const protectFrom = event.reason === "manual" && budget < limit
+      ? anchor ?? prior?.firstKeptEntryId ?? prior?.id ?? branchEntries[0]?.id : undefined;
+    const result = handoff(branchEntries, end, budget, focus, protectFrom);
+    if (!result) return { cancel: true };
+    return { compaction: { summary: result.summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
+      details: { piCompact: 1, limit: budget, focus, protectFrom, firstUser: result.firstUser } } };
   });
 }
