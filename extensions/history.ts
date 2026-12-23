@@ -5,6 +5,8 @@ export interface Excerpt {
   role: string;
   text: string;
   prose?: string;
+  // Visible call arguments keyed by the result entry, not a globally reusable call ID.
+  actions?: Map<string, object>;
   metadata?: string;
   images?: { type: "image"; data: string; mimeType: string }[];
 }
@@ -31,6 +33,9 @@ export function* history(
   branch: SessionEntry[], end = branch.length, want: (role: string) => boolean = () => true,
 ): Generator<Excerpt> {
   const edits = new Map<string, ContextEditEntry["replacement"]>();
+  // Traversing backwards, a batch of results precedes its assistant message.
+  // Every other message ends it, even a hidden or failed invocation.
+  const pending = new Map<string, { id: string; name: string } | null>();
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
     if (e.type === "context_edit") {
@@ -38,6 +43,9 @@ export function* history(
       continue;
     }
     if (i >= end) continue;
+    const batch = e.type === "message" && e.message.role === "assistant" && pending.size
+      ? new Map(pending) : undefined;
+    if (e.type === "message" && e.message.role !== "toolResult") pending.clear();
     const edit = edits.get(e.id);
     // Pi does not support replacing branch summaries or shell transcripts.
     if (edit === null || (edit && (e.type === "branch_summary" ||
@@ -69,16 +77,38 @@ export function* history(
       content.length === 1 && content[0]?.type === "text" ? content[0].text :
         content.filter(b => b?.type === "text").map(b => b.text).join("\n");
     const calls = role === "assistant" && want("calls") && Array.isArray(content)
-      ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall")
-        .map(c => c.name + " " + JSON.stringify(c.arguments) + " (call=" + c.id + ")").join("\n")
-      : "";
+      ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall") : [];
+    const actions = batch && !edit ? new Map<string, object>() : undefined;
+    if (batch && actions) {
+      const seen = new Set<string>();
+      for (const call of calls) {
+        const target = batch.get(call.id);
+        if (!target) continue;
+        if (seen.has(call.id)) actions.delete(target.id);
+        else if (target.name === call.name) actions.set(target.id, call.arguments);
+        seen.add(call.id);
+      }
+    }
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName : source;
-    if (text || calls || images.length || result) yield {
-      id: e.id, role: result || text || images.length ? label : "calls", images,
-      metadata: result ? "call=" + result.toolCallId : undefined,
-      text: images.length || calls ? [images.length ? "[images: " + images.length + "]" : "", text, calls]
-        .filter(Boolean).join("\n") : text || "(empty)", prose: text,
-    };
+    if (result && want("calls")) {
+      const key = result.toolCallId;
+      pending.set(key, edit || pending.has(key) ? null : { id: e.id, name: result.toolName });
+    }
+    const prose = images.length ? "[images: " + images.length + "]" + (text ? "\n" + text : "") : text;
+    if (calls.length) {
+      yield {
+        id: e.id, role: prose ? label : "calls", images, actions, prose,
+        get text() {
+          const raw = calls.map(c => c.name + " " + JSON.stringify(c.arguments) + " (call=" + c.id + ")");
+          return [prose, ...raw].filter(Boolean).join("\n");
+        },
+      };
+    } else if (prose || result) {
+      yield {
+        id: e.id, role: label, images, text: prose || "(empty)",
+        metadata: result ? "call=" + result.toolCallId : undefined,
+      };
+    }
   }
 }

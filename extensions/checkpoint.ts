@@ -28,6 +28,7 @@ interface RecordLine {
   label: string;
   text: string;
   priority: number;
+  action?: { id: string; args: object } | null;
 }
 
 function label(item: Excerpt) {
@@ -84,6 +85,21 @@ function excerpt(text: string, size: number) {
   return clip(quote(clip(text, size)), size);
 }
 
+// Keep the whole action or just its source ID. Never fabricate an executable
+// fragment by joining the ends of a long command.
+function render(item: RecordLine, size: number) {
+  let prefix = "";
+  if (item.action === null) prefix = "action=unknown ";
+  else if (item.action) {
+    const args = quote(JSON.stringify(item.action.args));
+    const id = item.action.id;
+    prefix = "action=" + (/^[\w-]{1,32}$/.test(id) ? id : "unknown") + " ";
+    if (prefix.length > size / 2) prefix = "action=unknown ";
+    prefix += args.length <= Math.floor(size / 3) ? args + " " : "… ";
+  }
+  return prefix + excerpt(item.text, size - prefix.length);
+}
+
 function select(pool: RecordLine[], kind: Bucket, budget: number) {
   const lines: RecordLine[] = [];
   const { first, rest } = BUCKETS[kind];
@@ -101,7 +117,8 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   for (const item of rounds.flat()) {
     const room = Math.floor(budget) - item.label.length;
     if (room < 48) continue;
-    const text = excerpt(item.text, Math.min(room, lines.length ? rest : first));
+    const size = Math.min(room, lines.length ? rest : first);
+    const text = render(item, size);
     lines.push({ ...item, text });
     budget -= item.label.length + text.length;
   }
@@ -116,8 +133,16 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   const pools: Record<Bucket, RecordLine[]> = { answer: [], progress: [], evidence: [] };
   let match: RecordLine | undefined;
   let order = 0;
-  for (const item of history(branch, end, role => role !== "calls" || !!needle || pools.evidence.length < 8)) {
-    const text = item.prose || item.text;
+  const results = new Map<string, RecordLine>();
+  for (const item of history(branch, end)) {
+    for (const [id, args] of item.actions ?? []) {
+      const line = results.get(id);
+      if (line) {
+        line.action = { id: item.id, args };
+        if (match?.order === line.order) match.action = line.action;
+      }
+    }
+    const text = item.prose ?? item.text;
     const i = order++;
     if (item.role === "user") {
       users.push({ order:i, label:label(item), text, priority:0 });
@@ -128,10 +153,18 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
       const pos = item.text.toLowerCase().indexOf(needle);
       if (pos >= 0) match = { order:i, label:label(item), text:item.text.slice(Math.max(0,pos-32),pos+Math.max(140,needle.length)), priority:0 };
     }
+    if (!text) continue;
     const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
     const priority = !pool.length ? 4 : outcome.test(sample) ? 2 : text.length <= 360 ? 1 : 0;
-    if (pool.length < 64 || priority >= 2)
-      pool.push({order:i, label:label(item), text, priority});
+    if (pool.length < 64 || priority >= 2 || match?.order === i) {
+      const line: RecordLine = {order:i, label:label(item), text, priority};
+      if (item.role.startsWith("tool:") || item.role.startsWith("error:")) {
+        line.action = null;
+        if (match?.order === i) match.action = null;
+        results.set(item.id, line);
+      }
+      pool.push(line);
+    }
   }
   const lines: RecordLine[] = [];
   for (const kind of Object.keys(BUCKETS) as Bucket[]) {
@@ -139,7 +172,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   }
   if (match && !lines.some(line => line.order === match!.order && line.text.toLowerCase().includes(needle))) {
     const room = Math.floor(remaining * 0.07) - match.label.length;
-    if (room >= 48) lines.push({...match, text:excerpt(match.text,room)});
+    if (room >= 48) lines.push({...match, text:render(match,room)});
   }
   const used = lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
   lines.push(...requests(users, remaining - used));
