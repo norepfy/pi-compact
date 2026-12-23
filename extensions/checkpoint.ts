@@ -9,6 +9,7 @@ const BUCKETS = {
 };
 type Bucket = keyof typeof BUCKETS;
 const RECEIPT_MIN = 80;
+const MIN_EXCERPT = 48;
 
 function bucket(role: string): Bucket {
   if (role === "answer") return role;
@@ -143,7 +144,7 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
     Math.max(RECEIPT_MIN, Math.floor((budget - matched.reduce((n,l) => n + l.label.length, 0)) / matched.length)) : first;
   for (const item of ranked) {
     const room = Math.floor(budget) - item.label.length;
-    if (room < 48) continue;
+    if (room < MIN_EXCERPT) continue;
     const size = Math.min(room, lines.length ? rest : first, item.priority >= 3 ? share : first);
     const text = render(item, size);
     lines.push({ ...item, text });
@@ -218,7 +219,8 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   // by the largest possible contiguous request suffix.
   const evidence = pools.evidence;
   const unknown = evidence.filter(line => line.unresolved).length;
-  const available = remaining - omissions(unknown, evidence.length - unknown).length;
+  const notices = omissions(unknown, evidence.length - unknown).length;
+  const available = remaining - notices;
   const candidates = requests(users, available);
   const targets = new Set(candidates.flatMap(line => references(line.text)));
   if (targets.size) {
@@ -238,13 +240,18 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
     for (const line of first.values()) line.priority = Math.max(line.priority, 3);
   }
   // Plan a complete user suffix before spending on detail. Reserve a
-  // short answer and half the evidence share even for unnumbered actions.
+  // short answer and half the evidence share (including omission notices)
+  // even for unnumbered actions.
   // The latest request alone takes precedence if it needs more room.
   const evidenceLimit = remaining * BUCKETS.evidence.share;
   const latest = cost(candidates.slice(0, 1)) + (users.length > 1 ? 2 : 0);
-  const answerFloor = pools.answer.length ? Math.max(0,
-    Math.min(180, remaining * BUCKETS.answer.share, available - latest)) : 0;
-  const evidenceFloor = Math.min(evidenceLimit / 2,
+  // The tail gets one third of a clipped answer. Protect 80 characters
+  // on both ends when possible, in addition to the source label.
+  const answer = pools.answer[0];
+  const answerFloor = answer ? Math.max(0, Math.min(
+    answer.label.length + Math.max(MIN_EXCERPT, Math.min(answer.text.length, 240)),
+    remaining * BUCKETS.answer.share, available - latest)) : 0;
+  const evidenceFloor = Math.min(Math.max(0, evidenceLimit / 2 - notices),
     evidence.reduce((sum, line) => sum + line.label.length + RECEIPT_MIN, 0));
   const suffix = requests(users, Math.floor(available - evidenceFloor - answerFloor));
   const spare = Math.max(0, available - Math.max(latest, cost(suffix)));
@@ -259,7 +266,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   if (match && !lines.some(line => line.order === match!.order &&
       (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
     const room = Math.floor(scale * focusShare) - match.label.length;
-    if (room >= 48) lines.push({...match, text:render(match,room)});
+    if (room >= MIN_EXCERPT) lines.push({...match, text:render(match,room)});
   }
   const visible = new Set(lines.map(line => line.order));
   let missing = 0, omitted = 0;
