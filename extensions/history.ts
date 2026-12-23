@@ -5,6 +5,7 @@ export interface Excerpt {
   role: string;
   text: string;
   prose?: string;
+  metadata?: string;
   images?: { type: "image"; data: string; mimeType: string }[];
 }
 
@@ -30,7 +31,11 @@ export function* history(
     if (e.type !== "message" && e.type !== "custom_message") continue;
     const m = e.type === "message" ? e.message : e;
     if ("role" in m && m.role === "bashExecution") {
-      if (!m.excludeFromContext && want("bash")) yield { id: e.id, role: "bash", text: m.command + "\n" + m.output };
+      if (!m.excludeFromContext && want("bash")) {
+        const metadata = [m.cancelled ? "cancelled" : "exit=" + (m.exitCode ?? "?"), m.truncated && "truncated"]
+          .filter(Boolean).join(" ");
+        yield { id: e.id, role: "bash", text: m.command + "\n" + m.output, metadata };
+      }
       continue;
     }
     if (!("content" in m)) continue;
@@ -43,16 +48,19 @@ export function* history(
     const content = edit?.content ?? m.content ?? [];
     const images = typeof content === "string" ? [] : content.filter(b => b?.type === "image");
     const text = typeof content === "string" ? content :
-      content.filter(b => b?.type === "text").map(b => b.text).join("\n");
+      content.length === 1 && content[0]?.type === "text" ? content[0].text :
+        content.filter(b => b?.type === "text").map(b => b.text).join("\n");
     const calls = role === "assistant" && want("calls") && Array.isArray(content)
       ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall")
-        .map(c => c.name + " " + JSON.stringify(c.arguments)).join("\n")
+        .map(c => c.name + " " + JSON.stringify(c.arguments) + " (call=" + c.id + ")").join("\n")
       : "";
-    const label = "role" in m && m.role === "toolResult"
-      ? (m.isError ? "error:" : "tool:") + m.toolName : source;
-    if (text || calls || images.length) yield {
-      id: e.id, role: text || images.length ? label : "calls", images,
-      text: [images.length ? "[images: " + images.length + "]" : "", text, calls].filter(Boolean).join("\n"), prose: text,
+    const result = "role" in m && m.role === "toolResult" ? m : undefined;
+    const label = result ? (result.isError ? "error:" : "tool:") + result.toolName : source;
+    if (text || calls || images.length || result) yield {
+      id: e.id, role: result || text || images.length ? label : "calls", images,
+      metadata: result ? "call=" + result.toolCallId : undefined,
+      text: images.length || calls ? [images.length ? "[images: " + images.length + "]" : "", text, calls]
+        .filter(Boolean).join("\n") : text || "(empty)", prose: text,
     };
   }
 }

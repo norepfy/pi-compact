@@ -1,9 +1,11 @@
 import { estimateTokens, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { checkpoint } from "./checkpoint.ts";
 import { registerRecall } from "./recall.ts";
+import { registerRefresh } from "./refresh.ts";
 
 export default function compact(pi: ExtensionAPI) {
   registerRecall(pi);
+  registerRefresh(pi);
 
   // Pi cannot cut *inside* one assistant + tool batch. If that batch alone
   // nearly fills the window, archive it only at the completed turn boundary.
@@ -16,7 +18,8 @@ export default function compact(pi: ExtensionAPI) {
     const branch = ctx.sessionManager.getBranch();
     if (branch.at(-1)?.id !== event.toolResultEntryIds.at(-1)) return;
     const summary = checkpoint(branch, branch.length, window / 5);
-    if (summary) return { entries: [{ type: "compaction", summary, firstKeptEntryId: null }] };
+    if (summary) return { entries: [{ type: "compaction", summary, firstKeptEntryId: null,
+      details: { piCompact: 1, limit: window / 5 } }] };
   });
 
   pi.on("session_before_compact", (event, ctx) => {
@@ -28,8 +31,10 @@ export default function compact(pi: ExtensionAPI) {
     const removed = [...p.messagesToSummarize, ...p.turnPrefixMessages]
       .reduce((n, m) => n + estimateTokens(m), 0) + Math.ceil((p.previousSummary?.length ?? 0) / 4);
     const budget = Math.min(removed * 2, (ctx.model?.contextWindow ?? 65536) / 5);
-    const summary = checkpoint(branchEntries, end, budget, event.customInstructions);
+    const focus = event.customInstructions?.trim().slice(0, 256);
+    const summary = checkpoint(branchEntries, end, budget, focus);
     if (!summary) return { cancel: true };
-    return { compaction: { summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore } };
+    return { compaction: { summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
+      details: { piCompact: 1, limit: budget, focus } } };
   });
 }
