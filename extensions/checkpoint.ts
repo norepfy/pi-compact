@@ -216,7 +216,9 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     }
     const text = checkpointText(item);
     const i = order++;
-    if (item.role === "user") {
+    // Lark requests need the same all-or-gap protection without relabeling
+    // them as local user messages or elevating arbitrary custom events.
+    if (item.role === "user" || item.role === "lark_input") {
       users.push({ order:i, label:label(item), text, priority:0, userId:item.id });
       continue;
     }
