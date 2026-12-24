@@ -95,7 +95,7 @@ export function* history(
       ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall") : [];
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName :
-      e.type === "custom_message" && e.customType === "lark_input" ? "lark_input" : source;
+      e.type === "custom_message" && e.customType === "lark" ? "lark" : source;
     if (result && want("calls")) {
       const key = result.toolCallId;
       pending.set(key, edit || pending.has(key) ? null : { id: e.id, name: result.toolName });
