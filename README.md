@@ -44,6 +44,7 @@ The model calls `session_recall` directly, even when Codemode-only is enabled. S
 
 - Search the active branch by literal `query`, ranked whitespace-separated `search` keywords (case-insensitive substrings, partial matches, no cursor), or page text by entry ID.
 - Pair `before` with a query to page backward, or `image` (1-based) with an ID to fetch one image.
+- `id` + `trace: true` (exclusive): one verified call-result hop, up to 4 pairs as short quotes (does not imply success).
 - Marks clipped edges with `…`, respects context edits, and excludes thinking blocks and other branches.
 
 ## Context edits

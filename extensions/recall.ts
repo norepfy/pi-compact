@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { history, type Excerpt } from "./history.ts";
+import { callText, history, type Excerpt } from "./history.ts";
 
 const PAGE = 4000;
 const QUERY = 256;
@@ -85,6 +85,62 @@ function snippet(entry: Excerpt, start: number, end: number) {
   return render(entry, from, snippetEnd(text, end), true);
 }
 
+function quote(entry: Excerpt, start = 0, end = entry.text.length) {
+  let stop = Math.min(end, start + 240);
+  if (splitsPair(entry.text, stop)) stop--;
+  return render(entry, start, stop, true);
+}
+
+function trace(entries: () => Iterable<Excerpt>, id: string) {
+  // history() walks newest first. From a receipt, find only its verified
+  // owner, never another command with the same call ID.
+  let seed: Excerpt | undefined;
+  const pairs: string[][] = [];
+  const receipts = new Map<string, string[]>();
+  for (const entry of entries()) {
+    if (entry.id === id) {
+      seed = entry;
+      if (!entry.calls && !entry.metadata?.startsWith("call=")) break;
+    }
+    if (!seed) continue;
+    if (entry !== seed && !entry.calls?.some(call => call.resultId === id)) continue;
+    let start = entry.prose ? entry.prose.length + 1 : 0;
+    for (const call of entry.calls ?? []) {
+      const end = start + callText(call).length;
+      if (entry === seed || call.resultId === id) {
+        if (pairs.length === 4) {
+          pairs.push(["[…truncated]"]);
+          break;
+        }
+        const pair = [quote(entry, start, end), "pair: unknown"];
+        pairs.push(pair);
+        if (call.resultId) receipts.set(call.resultId, pair);
+      }
+      start = end + 1;
+    }
+    if (pairs.length) break;
+  }
+  if (!seed) return reply("Entry not found.");
+  if (!pairs.length) return reply(seed.metadata?.startsWith("call=") ? "pair: unknown" : "pair: none");
+
+  // Fetch only visible receipts; don't keep a branch-sized text index.
+  if (receipts.size) for (const entry of entries()) {
+    const pair = receipts.get(entry.id);
+    if (!pair) continue;
+    pair[1] = quote(entry);
+    receipts.delete(entry.id);
+    if (!receipts.size) break;
+  }
+  const truncated = "\n\n[…truncated]";
+  let output = "";
+  for (const pair of pairs) {
+    const block = (output ? "\n\n" : "") + pair.join("\n\n");
+    if (output.length + block.length + truncated.length > PAGE) return reply(output + truncated);
+    output += block;
+  }
+  return reply(output);
+}
+
 function ranked(entries: Iterable<Excerpt>, search: string) {
   const keywords = search.trim().split(/\s+/u);
   if (!keywords[0] || keywords.length > 16 || search.length > QUERY)
@@ -110,17 +166,23 @@ export function registerRecall(pi: ExtensionAPI): void {
     // source, so a later edit could not invalidate that copy.
     exposure: "model-only",
     label: "Session recall",
-    description: "Search branch history by literal query (before an optional id), by search (a string of whitespace-separated keywords matched as case-insensitive literal substrings, ranked by overlap with partial matches and no cursor), or read an id with character offset or 1-based image number.",
+    description: "Search branch history by literal query (before an optional id), by search (a string of whitespace-separated keywords matched as case-insensitive literal substrings, ranked by overlap with partial matches and no cursor), or read an id with character offset or 1-based image number. Pass id with trace: true (exclusive with other options) for one verified call/result hop.",
     parameters: Type.Object({
       search: Type.Optional(Type.String({ minLength: 1, maxLength: QUERY })),
+      trace: Type.Optional(Type.Boolean()),
       query: Type.Optional(Type.String({ minLength: 1, maxLength: QUERY })),
       id: Type.Optional(Type.String({ minLength: 1 })),
       before: Type.Optional(Type.String({ minLength: 1 })),
       image: Type.Optional(Type.Integer({ minimum: 1 })),
       offset: Type.Optional(Type.Integer({ minimum: 0 })),
     }),
-    async execute(_call, { search, query, id, offset, before, image }, _signal, _update, ctx) {
+    async execute(_call, { search, query, id, offset, before, image, trace: linked }, _signal, _update, ctx) {
       const branch = ctx.sessionManager.getBranch();
+      if (linked) {
+        if (!id || [query, search, offset, before, image].some(x => x !== undefined))
+          throw new Error("Use trace with id only.");
+        return trace(() => history(branch), id);
+      }
       if (search !== undefined) {
         if (query !== undefined || id !== undefined) throw new Error("Provide only one of search, query, or id.");
         if (before !== undefined || offset !== undefined || image !== undefined)

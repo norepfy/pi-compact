@@ -41,6 +41,10 @@ export function validReplacement(value: ContextEditEntry["replacement"]) {
   });
 }
 
+export function callText(call: { name: string; args: object; id: string }) {
+  return call.name + " " + JSON.stringify(call.args) + " (call=" + call.id + ")";
+}
+
 // Use the selected branch, not getEntries(): a fork can have private siblings.
 // A later edit takes precedence even when it was appended after the cut.
 export function* history(
@@ -94,7 +98,10 @@ export function* history(
     if ("role" in m && m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error")) continue;
     const source = "role" in m && m.role === "assistant" && m.stopReason === "stop" ? "answer" : role;
     if (!want(source) && !(role === "assistant" && want("calls"))) continue;
-    if ("role" in m && m.role === "toolResult" && isRecallOutput(m, edits.size > 0)) continue;
+    if ("role" in m && m.role === "toolResult" && isRecallOutput(m, edits.size > 0)) {
+      pending.set(m.toolCallId, null);
+      continue;
+    }
     const content = edit?.content ?? m.content ?? [];
     const images = typeof content === "string" ? [] : content.filter(b => b?.type === "image");
     const text = typeof content === "string" ? content :
@@ -115,19 +122,21 @@ export function* history(
     const prose = images.length ? "[images: " + images.length + "]" + (text ? "\n" + text : "") : text;
     if (calls.length) {
       const seen = new Set<string>();
-      for (const call of calls) {
+      // Hidden recall calls still make a duplicate call ID ambiguous.
+      if (Array.isArray(content)) for (const call of content) {
+        if (call?.type !== "toolCall") continue;
         if (seen.has(call.id)) batch?.delete(call.id);
         seen.add(call.id);
       }
+      const actions = calls.map(call => {
+        const result = edit ? undefined : batch?.get(call.id);
+        return { id: call.id, name: call.name, args: call.arguments,
+          resultId: result?.name === call.name ? result.id : undefined };
+      });
       yield {
-        id: e.id, role: prose ? label : "calls", images, prose,
-        calls: calls.map(call => {
-          const result = edit ? undefined : batch?.get(call.id);
-          return { id: call.id, name: call.name, args: call.arguments,
-            resultId: result?.name === call.name ? result.id : undefined };
-        }),
+        id: e.id, role: prose ? label : "calls", images, prose, calls: actions,
         get text() {
-          const raw = calls.map(c => c.name + " " + JSON.stringify(c.arguments) + " (call=" + c.id + ")");
+          const raw = actions.map(callText);
           return [prose, ...raw].filter(Boolean).join("\n");
         },
       };
