@@ -27,6 +27,8 @@ Both automatic compaction and `/compact` build bounded excerpts capped at **11,0
 - A small cut can be cancelled if keeping the task would leave no space savings.
 - Checkpoints are **lossy**, not semantic summaries. Recent user requests are kept newest-first within budget and rendered chronologically alongside completed answers and tool evidence.
 - Oversized user requests get an ID and `…` instead of a fragment; older requests stay in recall. In crowded history, `⟦phrase⟧×N` folds an exact repeated run at the end of a line.
+- Only the latest matching uncleared `/goal` start may appear as `historical_goal_no_grant` (not a permission grant), paired with later archived corrections or a gap/omission note; keyword focus cannot bypass this.
+- Recognized `pi-wake` records are kept as untrusted history grouped by numbered source/channel and category (timers by ID; same-label jobs may coalesce), favoring nonzero exits and monitor loss among the latest records. Focus only boosts retained events; extra notices use only bounded leftover space without displacing user, goal, or tool evidence, omissions are marked when space permits, originals remain accessible via recall (no full-history guarantee), and unknown formats stay custom.
 
 ## Evidence & safety markers
 

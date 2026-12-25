@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { history, type Excerpt } from "./history.ts";
+import { wakeExcerpts } from "./wake.ts";
 
 const HEADER = "History (partial)";
 const BUCKETS = {
@@ -171,6 +172,10 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   return lines;
 }
 
+function wakeGap(count: number, prioritized: number) {
+  return count ? `\n[omitted wake groups: ${count} (${prioritized} prioritized); history partial]` : "";
+}
+
 function omissions(missing: number, omitted: number) {
   return (missing ? "\n[omitted unresolved calls: " + missing + "; status unknown]" : "") +
     (omitted ? "\n[omitted tool results: " + omitted + "; execution history incomplete]" : "");
@@ -178,6 +183,17 @@ function omissions(missing: number, omitted: number) {
 
 function cost(lines: RecordLine[]) {
   return lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
+}
+
+// The state marker only pairs a start with its branch. Never render its
+// raw data, or an earlier start if a newer goal was cleared or interrupted.
+function goalSource(branch: SessionEntry[], end: number) {
+  const marker = branch.findLastIndex(e => e.type === "custom" && e.customType === "goal");
+  const state = branch[marker];
+  if (marker >= end || state?.type !== "custom" || typeof state.data !== "string") return;
+  const start = branch.findLastIndex(e => e.type === "custom_message" && e.customType === "goal" && e.details === "start");
+  const entry = branch[start];
+  if (start > marker && start < end && entry.type === "custom_message" && entry.content === state.data) return entry.id;
 }
 
 export const MAX_CHARS = 11000;
@@ -192,6 +208,9 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   const needle = focus.trim().toLowerCase();
   const users: RecordLine[] = [];
   const pools: Record<Bucket, RecordLine[]> = { answer: [], progress: [], evidence: [] };
+  const wakes: { id: string; order: number; text: string }[] = [];
+  const goalId = goalSource(branch, end);
+  let goal: RecordLine | undefined;
   let match: RecordLine | undefined;
   let order = 0;
   const results = new Map<string, RecordLine>();
@@ -220,6 +239,21 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     // them as local user messages or elevating arbitrary custom events.
     if (item.role === "user" || item.role === "lark") {
       users.push({ order:i, label:label(item), text, priority:0, userId:item.id });
+      continue;
+    }
+    // No resume commands, checkpoints or clipped goal fragments in progress
+    // or keyword matches. A historical objective cannot start a run.
+    if (item.customType === "goal" || item.customType === "goal.checkpoint") {
+      if (item.id === goalId && text.trim()) {
+        goal = { order: i, label: label({ id: item.id, role: "historical_goal_no_grant" }),
+          text: item.incompleteInput ? "" : text, priority: 0 };
+      }
+      continue;
+    }
+    // Group before ranking, including focus. Queue traffic cannot
+    // consume the candidate slots for unrelated work in progress.
+    if (item.customType === "pi-wake" || item.customType === "wake") {
+      wakes.push({ id: item.id, order: i, text });
       continue;
     }
     const pool = pools[bucket(item.role)];
@@ -298,7 +332,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   const scale = Math.min(remaining, extra / (BUCKETS.answer.share + BUCKETS.progress.share + focusShare));
   lines.push(...select(pools.answer, "answer",
     Math.min(remaining * BUCKETS.answer.share, answerFloor + scale * BUCKETS.answer.share)));
-  lines.push(...select(pools.progress, "progress", scale * BUCKETS.progress.share));
+  const progressLimit = Math.floor(scale * BUCKETS.progress.share);
+  lines.push(...select(pools.progress, "progress", progressLimit));
   if (match && !lines.some(line => line.order === match!.order &&
       (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
     const room = Math.floor(scale * focusShare) - match.label.length;
@@ -316,7 +351,38 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   // Decline the cut if formatting alone would displace a new request.
   if (protect && !included[protect - 1]?.userId) return;
   lines.push(...included);
+  // Use only spare room after real requests and evidence. Never isolate
+  // the objective from a newer correction that fell beyond the suffix.
+  if (goal) {
+    const room = remaining - gaps.length - cost(lines) - goal.label.length;
+    if (room >= 1) {
+      const order = goal.order;
+      const intact = users.every((item, i) => item.order > order || included[i]?.userId === item.userId);
+      const body = intact && goal.text.length <= room ? quote(goal.text) : "";
+      lines.push({ ...goal, text: body && body.length <= room ? body : "…" });
+    }
+  }
+  // Full progress notes needn't hide concurrent outcomes when the
+  // checkpoint is otherwise mostly empty. Borrow only unallocated space,
+  // capped at one progress share (at least one short slot on small cuts).
+  const events = wakeExcerpts(wakes, needle).map(event => ({
+    label: label(event), order: event.order, priority: Number(event.important),
+    text: event.role === "custom" ? excerpt(event.text, BUCKETS.progress.rest) : event.text,
+  }));
+  let room = Math.min(Math.max(progressLimit, BUCKETS.progress.rest), remaining - gaps.length - cost(lines));
+  let absent = events.length;
+  let prioritized = events.reduce((n, event) => n + event.priority, 0);
+  const marker = cost(events) > room ? wakeGap(absent, prioritized).length : 0;
+  for (const event of events) {
+    const size = event.label.length + event.text.length;
+    if (size + marker > room) continue;
+    lines.push(event);
+    room -= size;
+    absent--;
+    prioritized -= event.priority;
+  }
+  const skipped = room >= marker ? wakeGap(absent, prioritized) : "";
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
-  return { summary: (HEADER + gaps + records.join("")).toWellFormed(),
+  return { summary: (HEADER + gaps + skipped + records.join("")).toWellFormed(),
     firstUser: included.findLast(line => line.userId)?.userId };
 }

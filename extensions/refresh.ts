@@ -1,4 +1,4 @@
-import type { ContextEditEntry, ContextEvent, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ContextEvent, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { checkpoint } from "./checkpoint.ts";
 import { isRecallOutput, validReplacement } from "./history.ts";
 
@@ -45,11 +45,15 @@ export function registerRefresh(pi: ExtensionAPI): void {
 
     // Walk only the live suffix. Remove targets as we encounter them: Pi
     // already applies those edits to retained messages in its projection.
-    const edits = new Map<string, ContextEditEntry>();
+    const changes = new Map<string, SessionEntry>();
     let entry = sessionManager.getLeafEntry();
     while (entry && entry.type !== "compaction") {
-      if (entry.type === "context_edit" && !edits.has(entry.targetId)) edits.set(entry.targetId, entry);
-      edits.delete(entry.id);
+      changes.delete(entry.id);
+      if (entry.type === "context_edit" && !changes.has(entry.targetId)) changes.set(entry.targetId, entry);
+      if ((entry.type === "custom" && entry.customType === "goal") ||
+          (entry.type === "custom_message" && entry.customType === "goal" && entry.details === "start")) {
+        changes.set(entry.id, entry);
+      }
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
     const details = entry?.details as { piCompact?: number; limit?: number; ceiling?: number; focus?: string; protectFrom?: string } | undefined;
@@ -62,18 +66,22 @@ export function registerRefresh(pi: ExtensionAPI): void {
       while (entry.id !== keep) {
         entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
         if (!entry) return omit();
-        edits.delete(entry.id);
+        changes.delete(entry.id);
       }
 
-      // The first remaining edit is the newest one affecting the prefix.
-      const key = edits.values().next().value ?? cut;
+      // A clear or replacement after the cut can supersede an archived
+      // goal. Cache by the newest relevant change, not just the last edit.
+      const key = changes.values().next().value ?? cut;
       let summary = refreshed.get(key);
       if (summary === undefined) {
         const { limit, ceiling = limit, focus, protectFrom } = details;
         if (typeof limit !== "number" || !Number.isFinite(limit) ||
             typeof ceiling !== "number" || !Number.isFinite(ceiling) || ceiling < limit) return omit();
-        for (const { replacement } of edits.values()) {
-          if (!validReplacement(replacement)) return omit();
+        let budget = limit;
+        for (const change of changes.values()) {
+          if (change.type !== "context_edit") continue;
+          if (!validReplacement(change.replacement)) return omit();
+          budget = ceiling;
         }
         const branch = sessionManager.getBranch(key.id);
         const end = branch.findIndex(e => e.id === keep);
@@ -81,7 +89,6 @@ export function registerRefresh(pi: ExtensionAPI): void {
         // Only a new cut must shrink. A valid edit may need more space
         // (e.g. a replaced receipt creates a separate unresolved action).
         // Prefer the complete suffix, then show explicit gaps, never stale text.
-        const budget = edits.size ? ceiling : limit;
         summary = checkpoint(branch, end, budget, focus, protectFrom);
         if (!summary && protectFrom) summary = checkpoint(branch, end, budget, focus);
         if (!summary) return omit();

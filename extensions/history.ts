@@ -3,6 +3,8 @@ import type { ContextEditEntry, SessionEntry } from "@earendil-works/pi-coding-a
 export interface Excerpt {
   id: string;
   role: string;
+  customType?: string;
+  incompleteInput?: boolean;
   text: string;
   prose?: string;
   // A missing result ID means execution is unknown, not that the call failed.
@@ -48,10 +50,17 @@ export function* history(
   // Traversing backwards, a batch of results precedes its assistant message.
   // Every other message ends it, even a hidden or failed invocation.
   const pending = new Map<string, { id: string; name: string } | null>();
+  // A text checkpoint cannot faithfully carry a prior goal through an
+  // unreadable edit or a newer non-text correction. Raw recall is unchanged.
+  let incompleteInput = false;
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
     if (e.type === "context_edit") {
-      if (!edits.has(e.targetId)) edits.set(e.targetId, validReplacement(e.replacement) ? e.replacement : null);
+      if (!edits.has(e.targetId)) {
+        const valid = validReplacement(e.replacement);
+        if (!valid) incompleteInput = true;
+        edits.set(e.targetId, valid ? e.replacement : null);
+      }
       continue;
     }
     if (i >= end) continue;
@@ -96,6 +105,9 @@ export function* history(
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName :
       e.type === "custom_message" && e.customType === "lark" ? "lark" : source;
+    const customType = e.type === "custom_message" ? e.customType : undefined;
+    if ((role === "user" || label === "lark" || customType === "goal") &&
+        Array.isArray(content) && content.some(b => b?.type !== "text")) incompleteInput = true;
     if (result && want("calls")) {
       const key = result.toolCallId;
       pending.set(key, edit || pending.has(key) ? null : { id: e.id, name: result.toolName });
@@ -121,7 +133,7 @@ export function* history(
       };
     } else if (prose || result) {
       yield {
-        id: e.id, role: label, images, text: prose || "(empty)",
+        id: e.id, role: label, images, customType, incompleteInput, text: prose || "(empty)",
         metadata: result ? "call=" + result.toolCallId : undefined,
       };
     }
