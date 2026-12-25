@@ -15,8 +15,10 @@ Requires Pi 1.10+ and Node.js 22.19+.
 ## Quick start
 
 ```sh
-pi install git:github.com/norepfy/pi-compact
+pi install npm:pi-buff-compact
 ```
+
+Choose one source (Git alternative, also used by `pibuff`: `pi install git:github.com/norepfy/pi-compact`). Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-compact` or `pi remove git:github.com/norepfy/pi-compact`).
 
 Or load a local checkout directly:
 
