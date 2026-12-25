@@ -43,6 +43,66 @@ function render(entry: Excerpt, start: number, end: number, snippet = false) {
   return `[${label}] offset=${start}${metadata}\n> ${left}${body}${right}`;
 }
 
+// Count distinct terms in one passage, not across an entire log. Each regex
+// tracks its next hit; jump to the earliest window that can add a new term.
+function passage(text: string, terms: RegExp[]) {
+  const hits = terms.map(term => {
+    term.lastIndex = 0;
+    return term.exec(text);
+  });
+  let best = { score: 0, start: 0, end: 0 };
+  while (true) {
+    let start = Infinity;
+    for (const hit of hits) if (hit) start = Math.min(start, hit.index);
+    if (!Number.isFinite(start)) return best;
+    let score = 0, end = start, outside = Infinity;
+    for (const hit of hits) {
+      if (!hit) continue;
+      const stop = hit.index + hit[0].length;
+      if (stop <= start + QUERY) {
+        score++;
+        end = Math.max(end, stop);
+      } else {
+        outside = Math.min(outside, stop);
+      }
+    }
+    if (score > best.score) best = { score, start, end };
+    if (!Number.isFinite(outside)) return best;
+    for (const [i, hit] of hits.entries()) {
+      if (!hit || hit.index >= outside - QUERY) continue;
+      const term = terms[i];
+      term.lastIndex = outside - QUERY;
+      if (splitsPair(text, term.lastIndex)) term.lastIndex++;
+      hits[i] = term.exec(text);
+    }
+  }
+}
+
+function snippet(entry: Excerpt, start: number, end: number) {
+  const { text } = entry;
+  let from = Math.max(0, start - CONTEXT);
+  if (splitsPair(text, from)) from--;
+  return render(entry, from, snippetEnd(text, end), true);
+}
+
+function ranked(entries: Iterable<Excerpt>, search: string) {
+  const keywords = search.trim().split(/\s+/u);
+  if (!keywords[0] || keywords.length > 16 || search.length > QUERY)
+    throw new Error("Invalid search: provide 1–256 UTF-16 units and at most 16 whitespace-separated keywords.");
+  const terms = [...new Map(keywords.map(s => [s.toLowerCase(), s])).values()]
+    .map(s => new RegExp(s.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"), "giu"));
+  const hits: { score: number; text: string }[] = [];
+  for (const entry of entries) {
+    const { score, start, end } = passage(entry.text, terms);
+    if (!score || (hits.length === 5 && score <= hits[4].score)) continue;
+    hits.push({ score, text: snippet(entry, start, end) });
+    hits.sort((a, b) => b.score - a.score);
+    if (hits.length > 5) hits.pop();
+    if (hits.length === 5 && hits[4].score === terms.length) break;
+  }
+  return reply(hits.map(hit => hit.text).join("\n\n") || "No matches.");
+}
+
 export function registerRecall(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "session_recall",
@@ -50,16 +110,23 @@ export function registerRecall(pi: ExtensionAPI): void {
     // source, so a later edit could not invalidate that copy.
     exposure: "model-only",
     label: "Session recall",
-    description: "Search branch history by literal query (before an optional id), or read an id with character offset or 1-based image number.",
+    description: "Search branch history by literal query (before an optional id), by search (a string of whitespace-separated keywords matched as case-insensitive literal substrings, ranked by overlap with partial matches and no cursor), or read an id with character offset or 1-based image number.",
     parameters: Type.Object({
+      search: Type.Optional(Type.String({ minLength: 1, maxLength: QUERY })),
       query: Type.Optional(Type.String({ minLength: 1, maxLength: QUERY })),
       id: Type.Optional(Type.String({ minLength: 1 })),
       before: Type.Optional(Type.String({ minLength: 1 })),
       image: Type.Optional(Type.Integer({ minimum: 1 })),
       offset: Type.Optional(Type.Integer({ minimum: 0 })),
     }),
-    async execute(_call, { query, id, offset, before, image }, _signal, _update, ctx) {
+    async execute(_call, { search, query, id, offset, before, image }, _signal, _update, ctx) {
       const branch = ctx.sessionManager.getBranch();
+      if (search !== undefined) {
+        if (query !== undefined || id !== undefined) throw new Error("Provide only one of search, query, or id.");
+        if (before !== undefined || offset !== undefined || image !== undefined)
+          throw new Error("search cannot be combined with before, offset, or image.");
+        return ranked(history(branch), search);
+      }
       if (id !== undefined) {
         if (!id || query !== undefined || before !== undefined) throw new Error("Provide either id or query.");
         let start = offset ?? 0;
@@ -92,10 +159,7 @@ export function registerRecall(pi: ExtensionAPI): void {
         const { text } = entry;
         const at = text.indexOf(query);
         if (at < 0) continue;
-        let start = Math.max(0, at - CONTEXT);
-        const stop = snippetEnd(text, at + query.length);
-        if (splitsPair(text, start)) start--;
-        hits.push(render(entry, start, stop, true));
+        hits.push(snippet(entry, at, at + query.length));
         if (hits.length === 8) {
           hits.push("Older: before=" + inline(entry.id));
           break;
