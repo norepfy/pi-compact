@@ -4,6 +4,8 @@ import { history, type Excerpt } from "./history.ts";
 
 const PAGE = 4000;
 const QUERY = 256;
+const CONTEXT = 100;
+const LINE_BREAK = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/g;
 
 function reply(text: string) {
   return { content: [{ type: "text" as const, text }], details: {} };
@@ -11,6 +13,19 @@ function reply(text: string) {
 
 function splitsPair(text: string, at: number) {
   return (text.codePointAt(at - 1) ?? 0) > 0xffff;
+}
+
+function snippetEnd(text: string, matchEnd: number) {
+  let stop = matchEnd + CONTEXT;
+  if (splitsPair(text, stop)) stop++;
+  if (stop >= text.length) return text.length;
+
+  // Include the last matched unit: a query ending in a break must not extend the next line.
+  const from = matchEnd - 1;
+  const limit = stop + CONTEXT;
+  const br = text.slice(from, limit + 1).search(LINE_BREAK);
+  const lineEnd = br < 0 ? text.length : from + br;
+  return lineEnd > stop && lineEnd <= limit ? lineEnd : stop;
 }
 
 function inline(value: string) {
@@ -22,7 +37,7 @@ function render(entry: Excerpt, start: number, end: number, snippet = false) {
   const label = inline(entry.id) + " " + inline(entry.role.slice(0, 40));
   const metadata = entry.metadata ? " metadata=" + inline(entry.metadata.slice(0,128)) : "";
   // Quote after slicing: offsets always refer to the original UTF-16 text.
-  const body = entry.text.slice(start, end).replace(/\r\n|[\r\n\v\f\u0085\u2028\u2029]/g, "$&> ");
+  const body = entry.text.slice(start, end).replace(LINE_BREAK, "$&> ");
   const left = snippet && start > 0 ? "… " : "";
   const right = snippet && end < entry.text.length ? " …" : "";
   return `[${label}] offset=${start}${metadata}\n> ${left}${body}${right}`;
@@ -77,10 +92,9 @@ export function registerRecall(pi: ExtensionAPI): void {
         const { text } = entry;
         const at = text.indexOf(query);
         if (at < 0) continue;
-        let start = Math.max(0, at - 100);
-        let stop = at + query.length + 100;
+        let start = Math.max(0, at - CONTEXT);
+        const stop = snippetEnd(text, at + query.length);
         if (splitsPair(text, start)) start--;
-        if (splitsPair(text, stop)) stop++;
         hits.push(render(entry, start, stop, true));
         if (hits.length === 8) {
           hits.push("Older: before=" + inline(entry.id));
