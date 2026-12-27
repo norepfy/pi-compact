@@ -1,9 +1,10 @@
 import type { ContextEditEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { hint } from "./annotations.ts";
 
 export interface Excerpt {
   id: string;
   role: string;
-  customType?: string;
+  history?: ReturnType<typeof hint>;
   incompleteInput?: boolean;
   text: string;
   prose?: string;
@@ -110,10 +111,10 @@ export function* history(
     const calls = role === "assistant" && want("calls") && Array.isArray(content)
       ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall") : [];
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
+    const annotation = e.type === "custom_message" ? hint(e) : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName :
-      e.type === "custom_message" && e.customType === "lark" ? "lark" : source;
-    const customType = e.type === "custom_message" ? e.customType : undefined;
-    if ((role === "user" || label === "lark" || customType === "goal") &&
+      annotation?.kind === "request" ? "external_request_no_grant" : source;
+    if ((role === "user" || annotation?.kind === "request" || annotation?.kind === "objective") &&
         Array.isArray(content) && content.some(b => b?.type !== "text")) incompleteInput = true;
     if (result && want("calls")) {
       const key = result.toolCallId;
@@ -142,7 +143,8 @@ export function* history(
       };
     } else if (prose || result) {
       yield {
-        id: e.id, role: label, images, customType, incompleteInput, text: prose || "(empty)",
+        id: e.id, role: label, images, incompleteInput, text: prose || "(empty)",
+        history: edit && annotation?.kind === "events" ? undefined : annotation,
         metadata: result ? "call=" + result.toolCallId : undefined,
       };
     }

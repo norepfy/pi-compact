@@ -1,5 +1,6 @@
 import type { ContextEvent, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { checkpoint } from "./checkpoint.ts";
+import { objective } from "./annotations.ts";
 import { isRecallOutput, validReplacement } from "./history.ts";
 
 // Replacing an archived source does not update copies in recent tool results.
@@ -50,10 +51,7 @@ export function registerRefresh(pi: ExtensionAPI): void {
     while (entry && entry.type !== "compaction") {
       changes.delete(entry.id);
       if (entry.type === "context_edit" && !changes.has(entry.targetId)) changes.set(entry.targetId, entry);
-      if ((entry.type === "custom" && entry.customType === "goal") ||
-          (entry.type === "custom_message" && entry.customType === "goal" && entry.details === "start")) {
-        changes.set(entry.id, entry);
-      }
+      if (objective(entry)) changes.set(entry.id, entry);
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
     const details = entry?.details as { piCompact?: number; limit?: number; ceiling?: number; focus?: string; protectFrom?: string } | undefined;

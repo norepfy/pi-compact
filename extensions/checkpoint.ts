@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { history, type Excerpt } from "./history.ts";
-import { wakeExcerpts } from "./wake.ts";
+import { eventExcerpts, objectiveSource } from "./annotations.ts";
 
 const HEADER = "History (partial)";
 const BUCKETS = {
@@ -172,8 +172,8 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   return lines;
 }
 
-function wakeGap(count: number, prioritized: number) {
-  return count ? `\n[omitted wake groups: ${count} (${prioritized} prioritized); history partial]` : "";
+function eventGap(count: number, prioritized: number) {
+  return count ? `\n[omitted event groups: ${count} (${prioritized} prioritized); history partial]` : "";
 }
 
 function omissions(missing: number, omitted: number) {
@@ -183,17 +183,6 @@ function omissions(missing: number, omitted: number) {
 
 function cost(lines: RecordLine[]) {
   return lines.reduce((sum, line) => sum + line.label.length + line.text.length, 0);
-}
-
-// The state marker only pairs a start with its branch. Never render its
-// raw data, or an earlier start if a newer goal was cleared or interrupted.
-function goalSource(branch: SessionEntry[], end: number) {
-  const marker = branch.findLastIndex(e => e.type === "custom" && e.customType === "goal");
-  const state = branch[marker];
-  if (marker >= end || state?.type !== "custom" || typeof state.data !== "string") return;
-  const start = branch.findLastIndex(e => e.type === "custom_message" && e.customType === "goal" && e.details === "start");
-  const entry = branch[start];
-  if (start > marker && start < end && entry.type === "custom_message" && entry.content === state.data) return entry.id;
 }
 
 export const MAX_CHARS = 11000;
@@ -208,8 +197,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   const needle = focus.trim().toLowerCase();
   const users: RecordLine[] = [];
   const pools: Record<Bucket, RecordLine[]> = { answer: [], progress: [], evidence: [] };
-  const wakes: { id: string; order: number; text: string }[] = [];
-  const goalId = goalSource(branch, end);
+  const batches: Parameters<typeof eventExcerpts>[0] = [];
+  const goalId = objectiveSource(branch, end);
   let goal: RecordLine | undefined;
   let match: RecordLine | undefined;
   let order = 0;
@@ -235,15 +224,15 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     }
     const text = checkpointText(item);
     const i = order++;
-    // Lark requests need the same all-or-gap protection without relabeling
-    // them as local user messages or elevating arbitrary custom events.
-    if (item.role === "user" || item.role === "lark") {
+    // External requests get the same all-or-gap protection, not local authority.
+    if (item.role === "user" || item.history?.kind === "request") {
       users.push({ order:i, label:label(item), text, priority:0, userId:item.id });
       continue;
     }
     // No resume commands, checkpoints or clipped goal fragments in progress
     // or keyword matches. A historical objective cannot start a run.
-    if (item.customType === "goal" || item.customType === "goal.checkpoint") {
+    if (item.history?.kind === "control") continue;
+    if (item.history?.kind === "objective") {
       if (item.id === goalId && text.trim()) {
         goal = { order: i, label: label({ id: item.id, role: "historical_goal_no_grant" }),
           text: item.incompleteInput ? "" : text, priority: 0 };
@@ -252,8 +241,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     }
     // Group before ranking, including focus. Queue traffic cannot
     // consume the candidate slots for unrelated work in progress.
-    if (item.customType === "pi-wake" || item.customType === "wake") {
-      wakes.push({ id: item.id, order: i, text });
+    if (item.history?.kind === "events") {
+      batches.push({ id: item.id, order: i, text, items: item.history.items });
       continue;
     }
     const pool = pools[bucket(item.role)];
@@ -365,23 +354,27 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   // Full progress notes needn't hide concurrent outcomes when the
   // checkpoint is otherwise mostly empty. Borrow only unallocated space,
   // capped at one progress share (at least one short slot on small cuts).
-  const events = wakeExcerpts(wakes, needle).map(event => ({
-    label: label(event), order: event.order, priority: Number(event.important),
-    text: event.role === "custom" ? excerpt(event.text, BUCKETS.progress.rest) : event.text,
-  }));
   let room = Math.min(Math.max(progressLimit, BUCKETS.progress.rest), remaining - gaps.length - cost(lines));
+  const events = eventExcerpts(batches, needle).map(event => ({
+    label: label(event), order: event.order, priority: Number(event.important),
+    text: excerpt(event.text, BUCKETS.progress.first),
+  }));
   let absent = events.length;
   let prioritized = events.reduce((n, event) => n + event.priority, 0);
-  const marker = cost(events) > room ? wakeGap(absent, prioritized).length : 0;
+  const marker = cost(events) > room ? eventGap(absent, prioritized).length : 0;
   for (const event of events) {
+    const available = room - marker - event.label.length;
+    if (event.text.length > available) {
+      if (available < BUCKETS.progress.rest && (available < MIN_EXCERPT || absent < events.length)) continue;
+      event.text = clip(event.text, available);
+    }
     const size = event.label.length + event.text.length;
-    if (size + marker > room) continue;
     lines.push(event);
     room -= size;
     absent--;
     prioritized -= event.priority;
   }
-  const skipped = room >= marker ? wakeGap(absent, prioritized) : "";
+  const skipped = room >= marker ? eventGap(absent, prioritized) : "";
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
   return { summary: (HEADER + gaps + skipped + records.join("")).toWellFormed(),
     firstUser: included.findLast(line => line.userId)?.userId };
