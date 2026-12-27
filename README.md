@@ -62,7 +62,7 @@ The model calls `session_recall` directly, even when Codemode-only is enabled. S
 - Spare space can hold whole short tool results from earlier retained turns. If they compete for space, the latest actual user request after the cut can change which ones are shown. This local recheck adds no model call, but can increase input tokens and reduce prefix-cache reuse. It never rewrites the saved checkpoint.
 - A completed tool batch using ≥90% of the model window is checkpointed as a unit. Small cuts may be cancelled if keeping the task leaves no space savings.
 - Oversized user requests keep an ID and `…` instead of a fragment; older requests remain in recall. In crowded history, `⟦phrase⟧×N` folds an exact repeated run at line end.
-- Only the latest matching uncleared `/goal` start may appear as `historical_goal_no_grant` (not a permission grant), paired with later archived corrections or a gap/omission note; keyword focus cannot bypass this.
+- Only the latest uncleared objective can appear as `historical_goal_no_grant`. It grants no permission. If later corrections do not fit, the checkpoint omits the objective or shows a gap, even during keyword focus.
 - External requests keep their corrections together or show a gap. They are not local grants. Events such as peer reviews and job exits use only bounded spare space. Failures, interrupted or unknown results, and answers outrank routine progress. Focus can boost a current event, not resurrect a superseded one. Check omitted details with recall.
 
 </details>
