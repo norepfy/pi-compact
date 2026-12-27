@@ -55,8 +55,7 @@ export function* history(
   // Traversing backwards, a batch of results precedes its assistant message.
   // Every other message ends it, even a hidden or failed invocation.
   const pending = new Map<string, { id: string; name: string } | null>();
-  // A text checkpoint cannot faithfully carry a prior goal through an
-  // unreadable edit or a newer non-text correction. Raw recall is unchanged.
+  // Invalid edits are a gap. Images have a source ID and remain retrievable.
   let incompleteInput = false;
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
@@ -114,8 +113,6 @@ export function* history(
     const annotation = e.type === "custom_message" ? hint(e) : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName :
       annotation?.kind === "request" ? "external_request_no_grant" : source;
-    if ((role === "user" || annotation?.kind === "request" || annotation?.kind === "objective") &&
-        Array.isArray(content) && content.some(b => b?.type !== "text")) incompleteInput = true;
     if (result && want("calls")) {
       const key = result.toolCallId;
       pending.set(key, edit || pending.has(key) ? null : { id: e.id, name: result.toolName });

@@ -1,7 +1,7 @@
 import type { ContextEvent, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { checkpoint } from "./checkpoint.ts";
+import { handoff } from "./checkpoint.ts";
 import { objective } from "./annotations.ts";
-import { isRecallOutput, validReplacement } from "./history.ts";
+import { history, isRecallOutput, validReplacement } from "./history.ts";
 
 // Replacing an archived source does not update copies in recent tool results.
 // A search or wrapper can mix many sources, so expire the whole response on
@@ -37,7 +37,7 @@ function expireCopies(messages: ContextEvent["messages"], sm: ExtensionContext["
 export function registerRefresh(pi: ExtensionAPI): void {
   // Rebuild once even without later edits: a resumed checkpoint may come
   // from an older renderer. Immutable branch entries, not IDs, scope the cache.
-  const refreshed = new WeakMap<SessionEntry, string>();
+  const refreshed = new WeakMap<SessionEntry, ReturnType<typeof handoff>>();
 
   pi.on("context", (event, { sessionManager }) => {
     const messages = expireCopies(event.messages, sessionManager);
@@ -48,7 +48,15 @@ export function registerRefresh(pi: ExtensionAPI): void {
     // already applies those edits to retained messages in its projection.
     const changes = new Map<string, SessionEntry>();
     let entry = sessionManager.getLeafEntry();
+    let request: SessionEntry[] | undefined;
     while (entry && entry.type !== "compaction") {
+      // Only a real post-cut request can switch topics. Context hooks can
+      // inject synthetic user messages; use the edited branch instead.
+      if (!request && entry.type === "message" && entry.message.role === "user") {
+        const edit = changes.get(entry.id);
+        if (!edit) request = [entry];
+        else if (edit.type === "context_edit" && edit.replacement) request = [entry, edit];
+      }
       changes.delete(entry.id);
       if (entry.type === "context_edit" && !changes.has(entry.targetId)) changes.set(entry.targetId, entry);
       if (objective(entry)) changes.set(entry.id, entry);
@@ -70,8 +78,10 @@ export function registerRefresh(pi: ExtensionAPI): void {
       // A clear or replacement after the cut can supersede an archived
       // goal. Cache by the newest relevant change, not just the last edit.
       const key = changes.values().next().value ?? cut;
-      let summary = refreshed.get(key);
-      if (summary === undefined) {
+      let result = refreshed.get(key);
+      // Revisit the cut on a topic change only if spare slots were contested.
+      const topic = request ? history(request).next().value?.text.slice(0, 480) ?? "" : "";
+      if (!result || (result.topic !== undefined && result.topic !== topic)) {
         const { limit, ceiling = limit, focus, protectFrom } = details;
         if (typeof limit !== "number" || !Number.isFinite(limit) ||
             typeof ceiling !== "number" || !Number.isFinite(ceiling) || ceiling < limit) return omit();
@@ -87,11 +97,12 @@ export function registerRefresh(pi: ExtensionAPI): void {
         // Only a new cut must shrink. A valid edit may need more space
         // (e.g. a replaced receipt creates a separate unresolved action).
         // Prefer the complete suffix, then show explicit gaps, never stale text.
-        summary = checkpoint(branch, end, budget, focus, protectFrom);
-        if (!summary && protectFrom) summary = checkpoint(branch, end, budget, focus);
-        if (!summary) return omit();
-        refreshed.set(key, summary);
+        result = handoff(branch, end, budget, focus, protectFrom, topic);
+        if (!result && protectFrom) result = handoff(branch, end, budget, focus, undefined, topic);
+        if (!result) return omit();
+        refreshed.set(key, result);
       }
+      const { summary } = result;
       if (summary === cut.summary) return current;
       return { messages: messages.map(m => m.role === "compactionSummary" ? { ...m, summary } : m) };
     } catch {

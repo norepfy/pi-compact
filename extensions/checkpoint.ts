@@ -140,6 +140,10 @@ function references(text: string) {
   return (text.match(/[a-z0-9]+(?:[-_.:/][a-z0-9]+)*/gi) ?? []).filter(s => s.length > 1 && /\d/.test(s));
 }
 
+function shape(item: RecordLine) {
+  return (clip(item.action?.args ?? "", 128) + "\n" + clip(item.text, 180)).replace(/\d+/g, "#");
+}
+
 function select(pool: RecordLine[], kind: Bucket, budget: number) {
   const lines: RecordLine[] = [];
   const { first, rest } = BUCKETS[kind];
@@ -148,8 +152,7 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   const counts = new Map<string, number>();
   const rounds: RecordLine[][] = [];
   for (const item of pool.toSorted((a,b) => b.priority - a.priority)) {
-    const args = item.action?.args ?? "";
-    const key = (clip(args, 128) + "\n" + clip(item.text, 180)).replace(/\d+/g, "#");
+    const key = shape(item);
     const round = counts.get(key) ?? 0;
     if (round && kind !== "evidence") continue;
     counts.set(key, round + 1);
@@ -172,6 +175,51 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   return lines;
 }
 
+// Only spare space may follow a topic switch. Select whole short results,
+// keeping the existing action binding, omission counts and time order.
+function supplement(evidence: RecordLine[], visible: Set<number>, budget: number, topic: string) {
+  const seen = new Set<string>();
+  const choices = [];
+  let needed = 0;
+  for (const item of evidence) {
+    if (!item.action || item.unresolved || item.text.length > BUCKETS.evidence.first) continue;
+    const key = shape(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (visible.has(item.order) || item.label.length + item.text.length > budget) continue;
+    const text = render(item, BUCKETS.evidence.first);
+    const size = item.label.length + text.length;
+    if (size > budget || !text.endsWith(quote(item.text))) continue;
+    choices.push({ item, text, size, score: 0 });
+    needed += size;
+  }
+  const contested = needed > budget;
+  if (contested && topic) {
+    // Compare word trigrams (short words intact), once per distinct fragment.
+    // No permission or status inference. Equal scores keep newest first.
+    const terms = new Set<string>();
+    const words = new Intl.Segmenter("und", { granularity: "word" });
+    for (const { segment, isWordLike } of words.segment(topic.toLowerCase())) {
+      if (!isWordLike) continue;
+      if (segment.length < 3) terms.add(segment);
+      for (let i = 2; i < segment.length; i++) terms.add(segment.slice(i - 2, i + 1));
+    }
+    for (const choice of choices) {
+      const body = choice.item.text.toLowerCase();
+      for (const term of terms) if (body.includes(term)) choice.score++;
+    }
+    // A lone fragment can be a single character. Don't churn the cached prefix for it.
+    if (choices.some(c => c.score > 1)) choices.sort((a, b) => b.score - a.score);
+  }
+  const extra = [];
+  for (const { item, text, size } of choices) {
+    if (size > budget) continue;
+    budget -= size;
+    extra.push({ ...item, text });
+  }
+  return { extra, topic: contested ? topic : undefined };
+}
+
 function eventGap(count: number, prioritized: number) {
   return count ? `\n[omitted event groups: ${count} (${prioritized} prioritized); history partial]` : "";
 }
@@ -191,7 +239,7 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
   return handoff(branch, end, budget, focus, protectFrom)?.summary;
 }
 
-export function handoff(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string) {
+export function handoff(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string, topic = "") {
   const remaining = Math.min(MAX_CHARS, Math.floor(budget)) - HEADER.length;
   if (!(remaining >= 200)) return;
   const needle = focus.trim().toLowerCase();
@@ -226,7 +274,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     const i = order++;
     // External requests get the same all-or-gap protection, not local authority.
     if (item.role === "user" || item.history?.kind === "request") {
-      users.push({ order:i, label:label(item), text, priority:0, userId:item.id });
+      const source = item.images?.length ? { ...item, metadata: "images omitted; check before acting" } : item;
+      users.push({ order:i, label:label(source), text, priority:0, userId:item.id });
       continue;
     }
     // No resume commands, checkpoints or clipped goal fragments in progress
@@ -375,7 +424,15 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     prioritized -= event.priority;
   }
   const skipped = room >= marker ? eventGap(absent, prioritized) : "";
+  // Supplement earlier turns only within the intact request suffix. Don't
+  // spend the remaining window on more logs from the current task.
+  const oldest = included.findLast(line => line.userId);
+  const prior = oldest && oldest !== included[0]
+    ? evidence.filter(line => line.order > included[0].order && line.order < oldest.order) : [];
+  const fill = supplement(prior, visible, remaining - gaps.length - skipped.length - cost(lines), topic);
+  lines.push(...fill.extra);
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
-  return { summary: (HEADER + gaps + skipped + records.join("")).toWellFormed(),
-    firstUser: included.findLast(line => line.userId)?.userId };
+  const header = HEADER + omissions(missing, omitted - fill.extra.length) + skipped;
+  return { summary: (header + records.join("")).toWellFormed(), topic: fill.topic,
+    firstUser: oldest?.userId };
 }

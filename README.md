@@ -35,7 +35,7 @@ Checkpoints are **lossy**, bounded excerpts capped at **11,000 UTF-16 units** (n
 - `status=unknown` — visible call without a verifiable receipt (counted separately on overflow).
 - `action=unknown` / `action=<id> …` — receipt whose assistant call link could not be verified, or points to a longer call.
 - Omitted tool results are counted in the header. Verify before retrying: a call does not prove success, and a missing receipt does not prove failure.
-- `[images: N]` — pointer only, not image contents. Past permissions are **not** evidence an action is still authorized.
+- `[images: N]` — pointer only. Images in user requests are marked as omitted; check the originals before acting. An attachment alone does not hide the earlier task. Past permissions are **not** evidence an action is still authorized.
 - Saved checkpoints from this extension are rechecked against the active branch on first use. No separate backup is created.
 
 ## `session_recall`
@@ -59,6 +59,7 @@ The model calls `session_recall` directly, even when Codemode-only is enabled. S
 
 - `/compact <keyword>` focuses on non-user evidence and cannot restore a user instruction excluded by normal selection.
 - Recent user requests are kept newest-first within budget and rendered chronologically with completed answers and tool evidence.
+- Spare space can hold whole short tool results from earlier retained turns. If they compete for space, the latest actual user request after the cut can change which ones are shown. This local recheck adds no model call, but can increase input tokens and reduce prefix-cache reuse. It never rewrites the saved checkpoint.
 - A completed tool batch using ≥90% of the model window is checkpointed as a unit. Small cuts may be cancelled if keeping the task leaves no space savings.
 - Oversized user requests keep an ID and `…` instead of a fragment; older requests remain in recall. In crowded history, `⟦phrase⟧×N` folds an exact repeated run at line end.
 - Only the latest matching uncleared `/goal` start may appear as `historical_goal_no_grant` (not a permission grant), paired with later archived corrections or a gap/omission note; keyword focus cannot bypass this.
