@@ -240,8 +240,9 @@ export function checkpoint(branch: SessionEntry[], end: number, budget: number, 
 }
 
 export function handoff(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string, topic = "") {
-  const remaining = Math.min(MAX_CHARS, Math.floor(budget)) - HEADER.length;
-  if (!(remaining >= 200)) return;
+  let heading = HEADER;
+  const capacity = Math.min(MAX_CHARS, Math.floor(budget));
+  if (!(capacity - heading.length >= 200)) return;
   const needle = focus.trim().toLowerCase();
   const users: RecordLine[] = [];
   const pools: Record<Bucket, RecordLine[]> = { answer: [], progress: [], evidence: [] };
@@ -251,7 +252,10 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   let match: RecordLine | undefined;
   let order = 0;
   const results = new Map<string, RecordLine>();
-  for (const item of history(branch, end)) {
+  // history hides the damaged target and its previous versions. Keep the
+  // independent evidence, but never present earlier consent as current.
+  const damaged = () => { heading = HEADER + "\n[Edited content unavailable; recheck permissions before acting.]"; };
+  for (const item of history(branch, end, undefined, damaged)) {
     for (const call of item.calls ?? []) {
       let line = call.resultId ? results.get(call.resultId) : undefined;
       const action = { id: item.id, args: JSON.stringify(call.args) };
@@ -318,6 +322,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   const evidence = pools.evidence;
   const unknown = evidence.filter(line => line.unresolved).length;
   const notices = omissions(unknown, evidence.length - unknown).length;
+  const remaining = capacity - heading.length;
+  if (remaining < 200) return;
   const available = remaining - notices;
   const candidates = requests(users, available);
   const targets = new Set(candidates.flatMap(line => references(line.text)));
@@ -432,7 +438,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   const fill = supplement(prior, visible, remaining - gaps.length - skipped.length - cost(lines), topic);
   lines.push(...fill.extra);
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
-  const header = HEADER + omissions(missing, omitted - fill.extra.length) + skipped;
+  const header = heading + omissions(missing, omitted - fill.extra.length) + skipped;
   return { summary: (header + records.join("")).toWellFormed(), topic: fill.topic,
     firstUser: oldest?.userId };
 }

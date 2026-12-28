@@ -50,6 +50,7 @@ export function callText(call: { name: string; args: object; id: string }) {
 // A later edit takes precedence even when it was appended after the cut.
 export function* history(
   branch: SessionEntry[], end = branch.length, want: (role: string) => boolean = () => true,
+  onInvalidEdit?: () => void,
 ): Generator<Excerpt> {
   const edits = new Map<string, ContextEditEntry["replacement"]>();
   // Traversing backwards, a batch of results precedes its assistant message.
@@ -62,7 +63,10 @@ export function* history(
     if (e.type === "context_edit") {
       if (!edits.has(e.targetId)) {
         const valid = validReplacement(e.replacement);
-        if (!valid) incompleteInput = true;
+        if (!valid) {
+          incompleteInput = true;
+          onInvalidEdit?.();
+        }
         edits.set(e.targetId, valid ? e.replacement : null);
       }
       continue;

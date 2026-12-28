@@ -51,7 +51,7 @@ The model calls `session_recall` directly, even when Codemode-only is enabled. S
 
 - Editing archived evidence refreshes the excerpt up to the original hard cap; at that cap, even a previously visible task may be omitted—check the source ID before acting.
 - Any context edit withholds earlier recall results from future requests (including wrapper outputs with known or unverifiable nested recalls). Rerun the query for fresh text.
-- Does **not** erase the session file or retract text already sent to a model or quoted elsewhere. A malformed edit hides the affected record instead of falling back to the original.
+- Does **not** erase the session file or retract text already sent to a model or quoted elsewhere. If a replacement is damaged, the checkpoint marks the gap and keeps unrelated evidence. It never restores the original or a superseded version.
 - History may contain sensitive data; recalled text is sent to the current model.
 
 <details>

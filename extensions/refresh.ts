@@ -1,7 +1,7 @@
 import type { ContextEvent, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { handoff } from "./checkpoint.ts";
 import { objective } from "./annotations.ts";
-import { history, isRecallOutput, validReplacement } from "./history.ts";
+import { history, isRecallOutput } from "./history.ts";
 
 // Replacing an archived source does not update copies in recent tool results.
 // A search or wrapper can mix many sources, so expire the whole response on
@@ -88,7 +88,7 @@ export function registerRefresh(pi: ExtensionAPI): void {
         let budget = limit;
         for (const change of changes.values()) {
           if (change.type !== "context_edit") continue;
-          if (!validReplacement(change.replacement)) return omit();
+          if (!change.targetId) return omit();
           budget = ceiling;
         }
         const branch = sessionManager.getBranch(key.id);
