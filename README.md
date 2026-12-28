@@ -34,7 +34,7 @@ Checkpoints are **lossy**, bounded excerpts capped at **11,000 UTF-16 units** (n
 
 - `status=unknown` — visible call without a verifiable receipt (counted separately on overflow).
 - `action=unknown` / `action=<id> …` — receipt whose assistant call link could not be verified, or points to a longer call.
-- Omitted tool results are counted in the header. Verify before retrying: a call does not prove success, and a missing receipt does not prove failure.
+- When space is tight, the summary favors varied result formats without relying on specific status phrases. Omitted tool results are counted in the header. Verify before retrying: a call does not prove success, and a missing receipt does not prove failure.
 - `[images: N]` — pointer only. Images in user requests are marked as omitted; check the originals before acting. An attachment alone does not hide the earlier task. Past permissions are **not** evidence an action is still authorized.
 - Saved checkpoints from this extension are rechecked against the active branch on first use. No separate backup is created.
 

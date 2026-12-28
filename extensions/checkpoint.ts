@@ -40,9 +40,6 @@ function clip(text: string, limit: number) {
   return text.slice(0, limit - tail - 3) + " … " + text.slice(-tail);
 }
 
-// Ranking only: never infer success, permission or task state from a pattern.
-const outcome = /\b(?:receipt|confirmation|transaction|completed|submitted|deployed|committed|rolled back|failed|blocked|traceback|exit_code"?\s*[:=]\s*[1-9]\d*|exited with (?:code|status)\s+[1-9]\d*|error\s+ts\d+|[a-z]+(?:error|exception))\b|\b(?:error|fatal):|回执|收据|已完成|已执行|已提交|已发送|失败|阻塞/i;
-
 interface RecordLine {
   order: number;
   label: string;
@@ -129,15 +126,24 @@ function render(item: RecordLine, size: number) {
     const id = item.action.id;
     prefix = "action=" + (/^[\w-]{1,32}$/.test(id) ? id : "unknown") + " ";
     if (prefix.length > size / 2) prefix = "action=unknown ";
-    prefix += args.length <= Math.floor(size / 3) ? args + " " : "… ";
+    const room = size - prefix.length - args.length - 1;
+    const intact = room >= item.text.length && room >= quote(item.text).length;
+    prefix += intact || args.length <= Math.floor(size / 3) ? args + " " : "… ";
   }
   return prefix + excerpt(item.text, size - prefix.length);
 }
 
-// Exact reference overlap is a ranking signal, not an inference that a
-// request has succeeded. Compare whole tokens: R-42 must not match R-420.
-function references(text: string) {
-  return (text.match(/[a-z0-9]+(?:[-_.:/][a-z0-9]+)*/gi) ?? []).filter(s => s.length > 1 && /\d/.test(s));
+// Whole compound identifiers stay intact (R-42 is not R-420).
+// Segment ordinary words without assuming spaces or a particular language.
+const words = new Intl.Segmenter("und", { granularity: "word" });
+function* references(text: string) {
+  for (const token of text.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:[-_.:/][\p{L}\p{M}\p{N}]+)*/gu) ?? []) {
+    if (token.length < 2) continue;
+    if (/^[a-z0-9]+$|[-_.:/]/.test(token)) yield token;
+    else for (const { segment, isWordLike } of words.segment(token)) {
+      if (isWordLike && segment.length > 1) yield segment;
+    }
+  }
 }
 
 function shape(item: RecordLine) {
@@ -150,12 +156,20 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
   // A normalized log shape is not an identity. Give each one a turn
   // before admitting repetitions, including receipts differing only by ID.
   const counts = new Map<string, number>();
+  const layouts = new Set<string>();
   const rounds: RecordLine[][] = [];
   for (const item of pool.toSorted((a,b) => b.priority - a.priority)) {
     const key = shape(item);
-    const round = counts.get(key) ?? 0;
+    let round = counts.get(key) ?? 0;
     if (round && kind !== "evidence") continue;
     counts.set(key, round + 1);
+    // Vary output layouts before repeating a template with different values.
+    // Never merge receipts or demote unresolved calls and requested targets.
+    if (kind === "evidence") {
+      const layout = key.replace(/[\p{L}\p{M}\p{N}_#]+/gu, "#");
+      if (item.priority < 3 && layouts.has(layout)) round++;
+      layouts.add(layout);
+    }
     (rounds[round] ??= []).push(item);
   }
   // Multiple targets share the space; a long receipt should not consume
@@ -304,8 +318,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
       if (pos >= 0) match = { order:i, label:label(item), text:focusWindow(text, pos, needle.length), priority:0 };
     }
     if (!text) continue;
-    const sample = text.length <= 640 ? text : text.slice(0,320) + " " + text.slice(-320);
-    const priority = !pool.length ? 4 : outcome.test(sample) ? 2 : text !== "(empty)" && text.length <= 360 ? 1 : 0;
+    const priority = !pool.length ? 4 : item.role.startsWith("error:") ? 2 :
+      text !== "(empty)" && (pool === pools.evidence || text.length <= 360) ? 1 : 0;
     if (pool === pools.evidence || pool.length < 64 || priority >= 2 || match?.order === i) {
       const line: RecordLine = {order:i, label:label(item), text, priority};
       if (item.role.startsWith("tool:") || item.role.startsWith("error:")) {
@@ -326,7 +340,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   if (remaining < 200) return;
   const available = remaining - notices;
   const candidates = requests(users, available);
-  const targets = new Set(candidates.flatMap(line => references(line.text)));
+  const targets = new Set(candidates.flatMap(line => [...references(line.text)]));
   if (targets.size) {
     // Bound each target's boost: retain its newest observation and the first
     // matching action in the visible request span. Intervening receipts still
