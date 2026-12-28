@@ -7,7 +7,7 @@
   },
   "type": "module",
   "description": "Bounded local checkpoints and on-demand recall for long Pi sessions.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "keywords": ["pi-package"],
   "files": ["extensions", "assets", "README.zh.md"],
   "pi": {
