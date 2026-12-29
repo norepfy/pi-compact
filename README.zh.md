@@ -15,10 +15,10 @@
 ## 快速开始
 
 ```sh
-pi install npm:pi-buff-compact
+pi install git:github.com/norepfy/pi-compact
 ```
 
-仅选择一种来源（Git 备选，也是 `pibuff` 使用的来源：`pi install git:github.com/norepfy/pi-compact`）。切换来源前，请先在原安装范围移除旧来源（`pi remove npm:pi-buff-compact` 或 `pi remove git:github.com/norepfy/pi-compact`）。
+以上是 `pibuff` 使用的 Git 来源。npm 版（`pi install npm:pi-buff-compact`）的 0.2.10 不含压缩后保留转达指令与改口的机制。全局和项目请用同一来源。切换来源前，请先在原安装范围移除旧来源（`pi remove npm:pi-buff-compact` 或 `pi remove git:github.com/norepfy/pi-compact`）。
 
 或直接加载本地路径：
 
