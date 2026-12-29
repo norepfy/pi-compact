@@ -1,6 +1,6 @@
 import type { ContextEvent, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { handoff } from "./checkpoint.ts";
-import { objective } from "./annotations.ts";
+import { hint, objective, routedText } from "./annotations.ts";
 import { history, isRecallOutput } from "./history.ts";
 
 // Replacing an archived source does not update copies in recent tool results.
@@ -52,10 +52,11 @@ export function registerRefresh(pi: ExtensionAPI): void {
     while (entry && entry.type !== "compaction") {
       // Only a real post-cut request can switch topics. Context hooks can
       // inject synthetic user messages; use the edited branch instead.
-      if (!request && entry.type === "message" && entry.message.role === "user") {
+      if (!request && ((entry.type === "message" && entry.message.role === "user") ||
+          (entry.type === "custom_message" && routedText("", hint(entry)) !== undefined))) {
         const edit = changes.get(entry.id);
         if (!edit) request = [entry];
-        else if (edit.type === "context_edit" && edit.replacement) request = [entry, edit];
+        else if (edit.type === "context_edit" && edit.replacement && hint(entry)?.kind !== "events") request = [entry, edit];
       }
       changes.delete(entry.id);
       if (entry.type === "context_edit" && !changes.has(entry.targetId)) changes.set(entry.targetId, entry);
@@ -80,7 +81,8 @@ export function registerRefresh(pi: ExtensionAPI): void {
       const key = changes.values().next().value ?? cut;
       let result = refreshed.get(key);
       // Revisit the cut on a topic change only if spare slots were contested.
-      const topic = request ? history(request).next().value?.text.slice(0, 480) ?? "" : "";
+      const latest = request && history(request).next().value;
+      const topic = latest ? (routedText(latest.text, latest.history) ?? latest.text).slice(0, 480) : "";
       if (!result || (result.topic !== undefined && result.topic !== topic)) {
         const { limit, ceiling = limit, focus, protectFrom } = details;
         if (typeof limit !== "number" || !Number.isFinite(limit) ||

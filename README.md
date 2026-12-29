@@ -63,7 +63,7 @@ The model calls `session_recall` directly, even when Codemode-only is enabled. S
 - A completed tool batch using ≥90% of the model window is checkpointed as a unit. Small cuts may be cancelled if keeping the task leaves no space savings.
 - Oversized user requests keep an ID and `…` instead of a fragment; older requests remain in recall. In crowded history, `⟦phrase⟧×N` folds an exact repeated run at line end.
 - Only the latest uncleared objective can appear as `historical_goal_no_grant`. It grants no permission. If later corrections do not fit, the checkpoint omits the objective or shows a gap, even during keyword focus.
-- External requests keep their corrections together or show a gap. They are not local grants. Events such as peer reviews and job exits use only bounded spare space. Failures, interrupted or unknown results, and answers outrank routine progress. Focus can boost a current event, not resurrect a superseded one. Check omitted details with recall.
+- Routed instructions share the chronological user-request budget, including corrections. A missing instruction leaves a gap. Events such as peer reviews and job exits use only bounded spare space. Failures, interrupted or unknown results, and answers outrank routine progress. Focus can boost a current event, not resurrect a superseded one. Check omitted details with recall.
 
 </details>
 
@@ -74,6 +74,6 @@ Write these JSON objects to a custom message's `details.history`. They survive r
 
 - `{kind:"request"}`: external user input. `{kind:"control"}`: exclude from the checkpoint, not recall.
 - `{kind:"objective", id}`: repeat the same fresh nonempty ID in a preceding custom entry's `data.history` with the same `customType`. Only the latest pair counts. A marker without an ID clears it.
-- `{kind:"events", items:[{key,state,start,end,time?}]}`: each item points to a nonempty, ordered, non-overlapping UTF-16 range `[start,end)` of the message string. Use a producer-namespaced grouping key (1–256 units) and state `progress`, `request` (not user input), `result`, `failure`, `interrupted` or `unknown`. Newest per key wins (epoch milliseconds when both known, otherwise delivery order). Use different keys for independent results. Invalid batches and edited event text stay ordinary custom content. No text is read from the hints.
+- `{kind:"events", items:[{key,state,start,end,time?}]}`: each item points to a nonempty, ordered, non-overlapping UTF-16 range `[start,end)` of the message string. Use a producer-namespaced grouping key (1–256 units) and state `progress`, `instruction` (routed input, kept in order without deduplication), `request` (event only), `result`, `failure`, `interrupted` or `unknown`. For events, newest per key wins (epoch milliseconds when both known, otherwise delivery order). Use different keys for independent results. Invalid batches and edited event text stay ordinary custom content. No text is read from the hints.
 
 </details>

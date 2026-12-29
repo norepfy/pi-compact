@@ -63,7 +63,7 @@ pi -e /absolute/path/to/pi-compact/extensions/index.ts
 - 单个已完成工具批次若占模型窗口 ≥90%，会作为整体写入检查点。保留任务后无空间收益时，小规模切分可能被取消。
 - 过长的用户请求只保留 ID 和 `…`，更早的请求留在回查历史中。历史拥挤时，`⟦phrase⟧×N` 表示行尾精确重复片段。
 - 仅保留最新且未清除的目标，标记为 `historical_goal_no_grant`，不构成授权。若后续修正放不下，检查点会省略该目标或标明缺口，关键词聚焦也不例外。
-- 外部用户请求及后续修正完整保留或标出缺口，不作为本机授权。同行评审、任务退出等事件只使用有上限的剩余空间，失败、中断、结果未知和答复优先于普通进展。关键词可提升当前事件的优先级，不能找回已被取代的旧状态。省略的细节可用 recall 回查。
+- 转发的任务及改口与直接输入按同一时间线保留，放不下时标出缺口。同行评审、任务退出等事件只使用有上限的剩余空间，失败、中断、结果未知和答复优先于普通进展。关键词可提升当前事件的优先级，不能找回已被取代的旧状态。省略的细节可用 recall 回查。
 
 </details>
 
@@ -74,6 +74,6 @@ pi -e /absolute/path/to/pi-compact/extensions/index.ts
 
 - `{kind:"request"}`：外部用户输入。`{kind:"control"}`：不进入检查点，但可回查。
 - `{kind:"objective", id}`：先用同一 `customType` 在自定义记录的 `data.history` 中写入同一标记，每次使用新的非空 ID。只取最新配对，不带 ID 的标记表示清除。
-- `{kind:"events", items:[{key,state,start,end,time?}]}`：按顺序指向消息字符串中的非空、互不重叠的 UTF-16 区间 `[start,end)`。分组键以来源区分（1–256 个单元），状态为 `progress`、`request`（非用户输入）、`result`、`failure`、`interrupted` 或 `unknown`。每组保留最新记录（双方都有毫秒时间戳时按时间，否则按投递顺序）；独立结果使用不同键。批次标记无效或正文被编辑时按普通自定义消息处理。不会从标记中提取正文。
+- `{kind:"events", items:[{key,state,start,end,time?}]}`：按顺序指向消息字符串中的非空、互不重叠的 UTF-16 区间 `[start,end)`。分组键以来源区分（1–256 个单元），状态为 `progress`、`instruction`（转发的指令，按顺序保留，不去重）、`request`（仅事件）、`result`、`failure`、`interrupted` 或 `unknown`。事件每组保留最新记录（双方都有毫秒时间戳时按时间，否则按投递顺序）；独立结果使用不同键。批次标记无效或正文被编辑时按普通自定义消息处理。不会从标记中提取正文。
 
 </details>

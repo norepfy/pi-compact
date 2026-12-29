@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
-const states = ["progress", "request", "result", "failure", "interrupted", "unknown"] as const;
+const states = ["progress", "request", "instruction", "result", "failure", "interrupted", "unknown"] as const;
 type State = typeof states[number];
 type Span = { key: string; state: State; start: number; end: number; time?: number };
 type Hint = { kind: "objective"; id?: string } | { kind: "request" | "control" } | { kind: "events"; items: Span[] };
@@ -22,6 +22,14 @@ export function hint(entry: SessionEntry): Hint | undefined {
     previous = item.end;
   }
   return h;
+}
+
+// A mixed batch can carry both instructions and unrelated event data.
+export function routedText(text: string, h?: Hint) {
+  if (h?.kind === "request") return text;
+  if (h?.kind !== "events") return;
+  const spans = h.items.filter(item => item.state === "instruction");
+  if (spans.length) return spans.map(item => text.slice(item.start, item.end)).join("\n");
 }
 
 // Only the newest boundary can contribute an objective. A clear or an
@@ -53,6 +61,7 @@ export function eventExcerpts(messages: Message[], focus: string) {
   const latest = new Map<string, Event>();
   for (const { id, order, text, items } of messages) {
     for (const { key, start, end, state, time } of items) {
+      if (state === "instruction") continue;
       const prior = latest.get(key);
       const body = text.slice(start, end);
       if (prior) {

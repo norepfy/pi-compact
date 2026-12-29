@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { history, type Excerpt } from "./history.ts";
-import { eventExcerpts, objectiveSource } from "./annotations.ts";
+import { eventExcerpts, objectiveSource, routedText } from "./annotations.ts";
 
 const HEADER = "History (partial)";
 const BUCKETS = {
@@ -290,11 +290,12 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     }
     const text = checkpointText(item);
     const i = order++;
-    // External requests get the same all-or-gap protection, not local authority.
-    if (item.role === "user" || item.history?.kind === "request") {
-      const source = item.images?.length ? { ...item, metadata: "images omitted; check before acting" } : item;
-      users.push({ order:i, label:label(source), text, priority:0, userId:item.id });
-      continue;
+    const instruction = item.role === "user" ? text : routedText(text, item.history);
+    if (instruction !== undefined) {
+      const source = item.role === "user" ? item : { ...item, role: "user via chat" };
+      const header = item.images?.length ? { ...source, metadata: "images omitted; check before acting" } : source;
+      users.push({ order:i, label:label(header), text:instruction, priority:0, userId:item.id });
+      if (item.history?.kind !== "events") continue;
     }
     // No resume commands, checkpoints or clipped goal fragments in progress
     // or keyword matches. A historical objective cannot start a run.

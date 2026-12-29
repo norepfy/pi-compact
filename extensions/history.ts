@@ -116,7 +116,7 @@ export function* history(
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
     const annotation = e.type === "custom_message" ? hint(e) : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName :
-      annotation?.kind === "request" ? "external_request_no_grant" : source;
+      annotation?.kind === "request" ? "user via chat" : source;
     if (result && want("calls")) {
       const key = result.toolCallId;
       pending.set(key, edit || pending.has(key) ? null : { id: e.id, name: result.toolName });
