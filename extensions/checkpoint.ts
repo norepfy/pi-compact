@@ -47,6 +47,7 @@ interface RecordLine {
   priority: number;
   action?: { id: string; args: string } | null;
   unresolved?: boolean;
+  complete?: string;
   userId?: string;
 }
 
@@ -183,7 +184,9 @@ function select(pool: RecordLine[], kind: Bucket, budget: number) {
     if (room < MIN_EXCERPT) continue;
     const size = Math.min(room, lines.length ? rest : first, item.priority >= 3 ? share : first);
     const text = render(item, size);
-    lines.push({ ...item, text });
+    const complete = item.action && item.text.length + item.action.args.length <= first
+      ? render(item, Infinity) : undefined;
+    lines.push({ ...item, text, complete });
     budget -= item.label.length + text.length;
   }
   return lines;
@@ -452,6 +455,13 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
     ? evidence.filter(line => line.order > included[0].order && line.order < oldest.order) : [];
   const fill = supplement(prior, visible, remaining - gaps.length - skipped.length - cost(lines), topic);
   lines.push(...fill.extra);
+  // Restore whole short action/receipt pairs only from otherwise unused space.
+  let free = remaining - gaps.length - skipped.length - cost(lines);
+  for (const line of lines) {
+    if (!line.complete || line.complete.length > line.text.length + free) continue;
+    free -= line.complete.length - line.text.length;
+    line.text = line.complete;
+  }
   const records = lines.sort((a,b) => b.order - a.order).map(line => line.label + line.text);
   const header = heading + omissions(missing, omitted - fill.extra.length) + skipped;
   return { summary: (header + records.join("")).toWellFormed(), topic: fill.topic,

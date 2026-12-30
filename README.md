@@ -18,7 +18,7 @@ Requires Pi 1.10+ and Node.js 22.19+.
 pi install git:github.com/norepfy/pi-compact
 ```
 
-This is the Git source used by `pibuff`. The npm alternative (`pi install npm:pi-buff-compact`) at 0.2.10 does not include preservation of routed corrections across compaction. Use the same source globally and in projects. Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-compact` or `pi remove git:github.com/norepfy/pi-compact`).
+This is the Git source used by `pibuff`. For npm, use `pi install npm:pi-buff-compact` (version 0.2.11 or later). Use the same source globally and in projects. Before switching sources, remove the old one first in its original scope (`pi remove npm:pi-buff-compact` or `pi remove git:github.com/norepfy/pi-compact`).
 
 Or load a local checkout directly:
 
