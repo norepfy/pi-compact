@@ -82,7 +82,15 @@ function snippet(entry: Excerpt, start: number, end: number) {
   const { text } = entry;
   let from = Math.max(0, start - CONTEXT);
   if (splitsPair(text, from)) from--;
-  return render(entry, from, snippetEnd(text, end), true);
+  let to = snippetEnd(text, end);
+  // Calls render one per line. Do not mix neighboring commands into a
+  // match; keep source offsets and any lines spanned by the query itself.
+  if (entry.calls && start >= (entry.prose?.length ?? 0)) {
+    from = Math.max(from, text.lastIndexOf("\n", start - 1) + 1);
+    const next = text.indexOf("\n", end);
+    if (next >= 0) to = Math.min(to, next);
+  }
+  return render(entry, from, to, true);
 }
 
 function quote(entry: Excerpt, start = 0, end = entry.text.length) {
@@ -166,7 +174,7 @@ export function registerRecall(pi: ExtensionAPI): void {
     // source, so a later edit could not invalidate that copy.
     exposure: "model-only",
     label: "Session recall",
-    description: "Search branch history by literal query (before an optional id), by search (a string of whitespace-separated keywords matched as case-insensitive literal substrings, ranked by overlap with partial matches and no cursor), or read an id with character offset or 1-based image number. Pass id with trace: true (exclusive with other options) for one verified call/result hop.",
+    description: "Recall active-branch history: literal query (optional before id), ranked keyword search (no cursor), read id (offset or 1-based image), or id + trace: true for one verified call/result hop.",
     parameters: Type.Object({
       search: Type.Optional(Type.String({ minLength: 1, maxLength: QUERY })),
       trace: Type.Optional(Type.Boolean()),

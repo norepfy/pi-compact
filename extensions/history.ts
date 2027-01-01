@@ -49,8 +49,7 @@ export function callText(call: { name: string; args: object; id: string }) {
 // Use the selected branch, not getEntries(): a fork can have private siblings.
 // A later edit takes precedence even when it was appended after the cut.
 export function* history(
-  branch: SessionEntry[], end = branch.length, want: (role: string) => boolean = () => true,
-  onInvalidEdit?: () => void,
+  branch: SessionEntry[], end = branch.length, onInvalidEdit?: () => void,
 ): Generator<Excerpt> {
   const edits = new Map<string, ContextEditEntry["replacement"]>();
   // Traversing backwards, a batch of results precedes its assistant message.
@@ -89,7 +88,7 @@ export function* history(
     if (e.type !== "message" && e.type !== "custom_message") continue;
     const m = e.type === "message" ? e.message : e;
     if ("role" in m && m.role === "bashExecution") {
-      if (!m.excludeFromContext && want("bash")) {
+      if (!m.excludeFromContext) {
         const metadata = [m.cancelled ? "cancelled" : "exit=" + (m.exitCode ?? "?"), m.truncated && "truncated"]
           .filter(Boolean).join(" ");
         yield { id: e.id, role: "bash", text: m.command + "\n" + m.output, metadata };
@@ -101,7 +100,6 @@ export function* history(
     if (role !== "user" && role !== "assistant" && role !== "toolResult" && role !== "custom") continue;
     if ("role" in m && m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error")) continue;
     const source = "role" in m && m.role === "assistant" && m.stopReason === "stop" ? "answer" : role;
-    if (!want(source) && !(role === "assistant" && want("calls"))) continue;
     if ("role" in m && m.role === "toolResult" && isRecallOutput(m, edits.size > 0)) {
       pending.set(m.toolCallId, null);
       continue;
@@ -111,13 +109,13 @@ export function* history(
     const text = typeof content === "string" ? content :
       content.length === 1 && content[0]?.type === "text" ? content[0].text :
         content.filter(b => b?.type === "text").map(b => b.text).join("\n");
-    const calls = role === "assistant" && want("calls") && Array.isArray(content)
+    const calls = role === "assistant" && Array.isArray(content)
       ? content.filter(b => b?.type === "toolCall").filter(c => c.name !== "session_recall") : [];
     const result = "role" in m && m.role === "toolResult" ? m : undefined;
     const annotation = e.type === "custom_message" ? hint(e) : undefined;
     const label = result ? (result.isError ? "error:" : "tool:") + result.toolName :
       annotation?.kind === "request" ? "user via chat" : source;
-    if (result && want("calls")) {
+    if (result) {
       const key = result.toolCallId;
       pending.set(key, edit || pending.has(key) ? null : { id: e.id, name: result.toolName });
     }

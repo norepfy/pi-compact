@@ -26,7 +26,7 @@ Or load a local checkout directly:
 pi -e /absolute/path/to/pi-compact/extensions/index.ts
 ```
 
-Load only one compaction extension at a time and keep Pi auto-compaction enabled (Pi sets the threshold and recent-message boundary). Run `/compact` manually, or `/compact <keyword>` to focus on non-user evidence.
+Load only one compaction extension at a time and keep Pi auto-compaction enabled (Pi sets the threshold and recent-message boundary). Run `/compact` without arguments for manual compaction.
 
 ## Evidence & safety markers
 
@@ -34,7 +34,7 @@ Checkpoints are **lossy**, bounded excerpts capped at **11,000 UTF-16 units** (n
 
 - `status=unknown` — visible call without a verifiable receipt (counted separately on overflow).
 - `action=unknown` / `action=<id> …` — receipt whose assistant call link could not be verified, or points to a longer call.
-- When space is tight, the summary favors varied result formats without relying on specific status phrases. Omitted tool results are counted in the header. Verify before retrying: a call does not prove success, and a missing receipt does not prove failure.
+- When space is tight, the summary favors target-matched receipts over unrelated newer non-error evidence, then varied result formats without relying on specific status phrases. Omitted tool results are counted in the header. Verify before retrying: a call does not prove success, and a missing receipt does not prove failure.
 - `[images: N]` — pointer only. Images in user requests are marked as omitted; check the originals before acting. An attachment alone does not hide the earlier task. Past permissions are **not** evidence an action is still authorized.
 - Saved checkpoints from this extension are rechecked against the active branch on first use. No separate backup is created.
 
@@ -57,13 +57,12 @@ The model calls `session_recall` directly, even when Codemode-only is enabled. S
 <details>
 <summary>Checkpoint selection details</summary>
 
-- `/compact <keyword>` focuses on non-user evidence and cannot restore a user instruction excluded by normal selection.
 - Recent user requests are kept newest-first within budget and rendered chronologically with completed answers and tool evidence.
 - Spare space can hold whole short tool results from earlier retained turns. If they compete for space, the latest actual user request after the cut can change which ones are shown. This local recheck adds no model call, but can increase input tokens and reduce prefix-cache reuse. It never rewrites the saved checkpoint.
 - A completed tool batch using ≥90% of the model window is checkpointed as a unit. Small cuts may be cancelled if keeping the task leaves no space savings.
 - Oversized user requests keep an ID and `…` instead of a fragment; older requests remain in recall. In crowded history, `⟦phrase⟧×N` folds an exact repeated run at line end.
-- Only the latest uncleared objective can appear as `historical_goal_no_grant`. It grants no permission. If later corrections do not fit, the checkpoint omits the objective or shows a gap, even during keyword focus.
-- Routed instructions share the chronological user-request budget, including corrections. A missing instruction leaves a gap. Events such as peer reviews and job exits use only bounded spare space. Failures, interrupted or unknown results, and answers outrank routine progress. Focus can boost a current event, not resurrect a superseded one. Check omitted details with recall.
+- Only the latest uncleared objective can appear as `historical_goal_no_grant`. It grants no permission. If later corrections do not fit, the checkpoint omits the objective or shows a gap.
+- Routed instructions share the chronological user-request budget, including corrections. A missing instruction leaves a gap. Events such as peer reviews and job exits use only bounded spare space. Failures, interrupted or unknown results, and answers outrank routine progress. Check omitted details with recall.
 
 </details>
 

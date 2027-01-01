@@ -11,13 +11,18 @@ export function hint(entry: SessionEntry): Hint | undefined {
   const value = entry.type === "custom_message" ? entry.details : entry.type === "custom" ? entry.data : undefined;
   const h = (value as { history?: Hint } | undefined)?.history;
   if (h?.kind === "objective" || h?.kind === "request" || h?.kind === "control") return h;
-  if (h?.kind !== "events" || entry.type !== "custom_message" || typeof entry.content !== "string" ||
-      !Array.isArray(h.items) || !h.items.length) return;
+  if (h?.kind !== "events" || entry.type !== "custom_message" || !Array.isArray(h.items) || !h.items.length) return;
+  // Pi steering can carry one mutable text block. Only accept a representation
+  // whose offsets match history() exactly, without separators or image labels.
+  const body = entry.content;
+  const text = typeof body === "string" ? body :
+    Array.isArray(body) && body.length === 1 && body[0]?.type === "text" ? body[0].text : undefined;
+  if (typeof text !== "string") return;
   let previous = 0;
   for (const item of h.items) {
     if (typeof item?.key !== "string" || !item.key.length || item.key.length > 256 || !states.includes(item.state) ||
         !Number.isSafeInteger(item.start) || !Number.isSafeInteger(item.end) || item.start < previous ||
-        item.start >= item.end || item.end > entry.content.length ||
+        item.start >= item.end || item.end > text.length ||
         (item.time !== undefined && !Number.isSafeInteger(item.time))) return;
     previous = item.end;
   }
@@ -57,7 +62,7 @@ const important = (state: State) => state === "failure" || state === "interrupte
 
 // Newest delivery first. Within a batch keep simultaneous conflicting
 // reports together as unknown instead of guessing which outcome won.
-export function eventExcerpts(messages: Message[], focus: string) {
+export function eventExcerpts(messages: Message[]) {
   const latest = new Map<string, Event>();
   for (const { id, order, text, items } of messages) {
     for (const { key, start, end, state, time } of items) {
@@ -80,9 +85,8 @@ export function eventExcerpts(messages: Message[], focus: string) {
     }
   }
   return Array.from(latest.values(), event => {
-    const { state, text } = event;
-    const rank = focus && text.toLowerCase().includes(focus) ? 4 : important(state) ? 3 :
-      state === "result" ? 2 : state === "request" ? 1 : 0;
+    const { state } = event;
+    const rank = important(state) ? 3 : state === "result" ? 2 : state === "request" ? 1 : 0;
     return { ...event, role: "untrusted_" + state, important: important(state), rank };
   }).sort((a, b) => b.rank - a.rank || a.order - b.order);
 }

@@ -63,7 +63,7 @@ export function registerRefresh(pi: ExtensionAPI): void {
       if (objective(entry)) changes.set(entry.id, entry);
       entry = entry.parentId ? sessionManager.getEntry(entry.parentId) : undefined;
     }
-    const details = entry?.details as { piCompact?: number; limit?: number; ceiling?: number; focus?: string; protectFrom?: string } | undefined;
+    const details = entry?.details as { piCompact?: number; limit?: number; ceiling?: number; protectFrom?: string } | undefined;
     if (!entry || details?.piCompact !== 1) return current;
     const cut = entry;
 
@@ -84,7 +84,7 @@ export function registerRefresh(pi: ExtensionAPI): void {
       const latest = request && history(request).next().value;
       const topic = latest ? (routedText(latest.text, latest.history) ?? latest.text).slice(0, 480) : "";
       if (!result || (result.topic !== undefined && result.topic !== topic)) {
-        const { limit, ceiling = limit, focus, protectFrom } = details;
+        const { limit, ceiling = limit, protectFrom } = details;
         if (typeof limit !== "number" || !Number.isFinite(limit) ||
             typeof ceiling !== "number" || !Number.isFinite(ceiling) || ceiling < limit) return omit();
         let budget = limit;
@@ -99,8 +99,8 @@ export function registerRefresh(pi: ExtensionAPI): void {
         // Only a new cut must shrink. A valid edit may need more space
         // (e.g. a replaced receipt creates a separate unresolved action).
         // Prefer the complete suffix, then show explicit gaps, never stale text.
-        result = handoff(branch, end, budget, focus, protectFrom, topic);
-        if (!result && protectFrom) result = handoff(branch, end, budget, focus, undefined, topic);
+        result = handoff(branch, end, budget, protectFrom, topic);
+        if (!result && protectFrom) result = handoff(branch, end, budget, undefined, topic);
         if (!result) return omit();
         refreshed.set(key, result);
       }

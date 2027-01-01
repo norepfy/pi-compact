@@ -32,15 +32,14 @@ export default function compact(pi: ExtensionAPI) {
     const removed = discarded.reduce((n, m) => n + estimateTokens(m), Math.ceil((p.previousSummary?.length ?? 0) / 4));
     const ceiling = Math.min(MAX_CHARS, (ctx.model?.contextWindow ?? 65536) / 5);
     const budget = Math.min((removed - 1) * 4, ceiling);
-    const focus = event.customInstructions?.trim().slice(0, 256);
     const prior = branchEntries.findLast(e => e.type === "compaction");
     const details = prior?.details as { piCompact?: number; firstUser?: string } | undefined;
     const anchor = details?.piCompact === 1 ? details.firstUser : undefined;
     const protectFrom = budget < ceiling
       ? anchor ?? prior?.firstKeptEntryId ?? prior?.id ?? branchEntries[0]?.id : undefined;
-    const result = handoff(branchEntries, end, budget, focus, protectFrom);
+    const result = handoff(branchEntries, end, budget, protectFrom);
     if (!result) return { cancel: true };
     return { compaction: { summary: result.summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
-      details: { piCompact: 1, limit: budget, ceiling, focus, protectFrom, firstUser: result.firstUser } } };
+      details: { piCompact: 1, limit: budget, ceiling, protectFrom, firstUser: result.firstUser } } };
   });
 }

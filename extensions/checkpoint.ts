@@ -83,8 +83,24 @@ function foldRun(line: string) {
 // language. Keep a complete suffix, never quote a user across a missing span.
 function requests(pool: RecordLine[], budget: number) {
   const lines: RecordLine[] = [];
-  const crowded = pool.reduce((sum, x) => sum + x.label.length + x.text.length, 0) > budget;
+  const crowded = cost(pool) > budget;
+  // Keep each ID and its position among tool results, including on
+  // incremental cuts. Only abbreviate exact repeats with one numeric slot.
+  let legend = "\n#N: substitute N in the next full user line.";
+  let template: RegExpExecArray | null = null;
   for (const item of pool) {
+    const parts = crowded && item.text.length <= 65536 && /^\n\[[\w-]+ user\] $/.test(item.label)
+      ? /^([^\d\r\n]*)(\d+)([^\d\r\n]*)$/.exec(item.text) : null;
+    if (parts && template && parts[1] === template[1] && parts[3] === template[3]) {
+      const label = legend + "\n[" + item.userId + "] #";
+      const size = label.length + parts[2].length;
+      if (size < item.label.length + item.text.length && budget >= size + 2) {
+        legend = "";
+        lines.push({ ...item, label, text: parts[2] });
+        budget -= size;
+        continue;
+      }
+    }
     // Reserve a bare gap marker if the next item's ID might not fit.
     const room = budget - item.label.length - (lines.length + 1 < pool.length ? 2 : 0);
     if (room < 1) {
@@ -99,18 +115,11 @@ function requests(pool: RecordLine[], budget: number) {
       lines.push({ ...item, text: "…", userId: undefined });
       break;
     }
+    template = text === item.text ? parts : null;
     lines.push({ ...item, text });
     budget -= item.label.length + text.length;
   }
   return lines;
-}
-
-// Mark the edges at extraction time. The focused window may fit the
-// renderer completely even though neither edge is a real message boundary.
-function focusWindow(text: string, at: number, length: number) {
-  const start = Math.max(0, at - 140);
-  const end = at + length + 140;
-  return (start ? "… " : "") + text.slice(start, end) + (end < text.length ? " …" : "");
 }
 
 function excerpt(text: string, size: number) {
@@ -252,33 +261,26 @@ function cost(lines: RecordLine[]) {
 
 export const MAX_CHARS = 11000;
 
-export function checkpoint(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string) {
-  return handoff(branch, end, budget, focus, protectFrom)?.summary;
-}
-
-export function handoff(branch: SessionEntry[], end: number, budget: number, focus = "", protectFrom?: string, topic = "") {
+export function handoff(branch: SessionEntry[], end: number, budget: number, protectFrom?: string, topic = "") {
   let heading = HEADER;
   const capacity = Math.min(MAX_CHARS, Math.floor(budget));
   if (!(capacity - heading.length >= 200)) return;
-  const needle = focus.trim().toLowerCase();
   const users: RecordLine[] = [];
   const pools: Record<Bucket, RecordLine[]> = { answer: [], progress: [], evidence: [] };
   const batches: Parameters<typeof eventExcerpts>[0] = [];
   const goalId = objectiveSource(branch, end);
   let goal: RecordLine | undefined;
-  let match: RecordLine | undefined;
   let order = 0;
   const results = new Map<string, RecordLine>();
   // history hides the damaged target and its previous versions. Keep the
   // independent evidence, but never present earlier consent as current.
   const damaged = () => { heading = HEADER + "\n[Edited content unavailable; recheck permissions before acting.]"; };
-  for (const item of history(branch, end, undefined, damaged)) {
+  for (const item of history(branch, end, damaged)) {
     for (const call of item.calls ?? []) {
       let line = call.resultId ? results.get(call.resultId) : undefined;
       const action = { id: item.id, args: JSON.stringify(call.args) };
       if (line) {
         line.action = action;
-        if (match?.order === line.order) match.action = action;
       } else {
         // A crash can leave an invocation on disk without a receipt. This
         // proves neither success nor failure. Keep it even alongside prose.
@@ -288,8 +290,6 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
           priority: 5, action, unresolved: true };
         pools.evidence.push(line);
       }
-      // Focus can recover the receipt, never an isolated command fragment.
-      if (needle && !match && action.args.toLowerCase().includes(needle)) match = line;
     }
     const text = checkpointText(item);
     const i = order++;
@@ -300,8 +300,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
       users.push({ order:i, label:label(header), text:instruction, priority:0, userId:item.id });
       if (item.history?.kind !== "events") continue;
     }
-    // No resume commands, checkpoints or clipped goal fragments in progress
-    // or keyword matches. A historical objective cannot start a run.
+    // Historical objectives are not progress and cannot start a run.
     if (item.history?.kind === "control") continue;
     if (item.history?.kind === "objective") {
       if (item.id === goalId && text.trim()) {
@@ -310,25 +309,20 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
       }
       continue;
     }
-    // Group before ranking, including focus. Queue traffic cannot
+    // Group before ranking. Queue traffic cannot
     // consume the candidate slots for unrelated work in progress.
     if (item.history?.kind === "events") {
       batches.push({ id: item.id, order: i, text, items: item.history.items });
       continue;
     }
     const pool = pools[bucket(item.role)];
-    if (needle && !match) {
-      const pos = text.toLowerCase().indexOf(needle);
-      if (pos >= 0) match = { order:i, label:label(item), text:focusWindow(text, pos, needle.length), priority:0 };
-    }
     if (!text) continue;
-    const priority = !pool.length ? 4 : item.role.startsWith("error:") ? 2 :
+    const priority = !pool.length ? (item.role.startsWith("error:") ? 4 : 3) : item.role.startsWith("error:") ? 2 :
       text !== "(empty)" && (pool === pools.evidence || text.length <= 360) ? 1 : 0;
-    if (pool === pools.evidence || pool.length < 64 || priority >= 2 || match?.order === i) {
+    if (pool === pools.evidence || pool.length < 64 || priority >= 2) {
       const line: RecordLine = {order:i, label:label(item), text, priority};
       if (item.role.startsWith("tool:") || item.role.startsWith("error:")) {
         line.action = null;
-        if (match?.order === i) match.action = null;
         results.set(item.id, line);
       }
       pool.push(line);
@@ -344,7 +338,8 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   if (remaining < 200) return;
   const available = remaining - notices;
   const candidates = requests(users, available);
-  const targets = new Set(candidates.flatMap(line => [...references(line.text)]));
+  const targets = new Set(candidates.flatMap((line, i) =>
+    [...references(line.label.endsWith("] #") ? users[i].text : line.text)]));
   if (targets.size) {
     // Bound each target's boost: retain its newest observation and the first
     // matching action in the visible request span. Intervening receipts still
@@ -355,11 +350,11 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
       if (!line.action) continue;
       for (const ref of references(line.action.args)) {
         if (!targets.has(ref)) continue;
-        if (!first.has(ref)) line.priority = Math.max(line.priority, 3);
+        if (!first.has(ref)) line.priority = Math.max(line.priority, 4);
         if (!first.has(ref) || line.order < oldestRequest) first.set(ref, line);
       }
     }
-    for (const line of first.values()) line.priority = Math.max(line.priority, 3);
+    for (const line of first.values()) line.priority = Math.max(line.priority, 4);
   }
   // Plan a complete user suffix before spending on detail. Reserve a
   // short answer and half the evidence share (including omission notices)
@@ -389,18 +384,12 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   const spare = Math.max(0, available - Math.max(latest, cost(suffix)));
   const evidenceBudget = Math.min(evidenceLimit, Math.max(0, spare - answerFloor));
   const lines = select(evidence, "evidence", evidenceBudget);
-  const focusShare = match ? 0.07 : 0;
   const extra = Math.max(0, spare - cost(lines) - answerFloor);
-  const scale = Math.min(remaining, extra / (BUCKETS.answer.share + BUCKETS.progress.share + focusShare));
+  const scale = Math.min(remaining, extra / (BUCKETS.answer.share + BUCKETS.progress.share));
   lines.push(...select(pools.answer, "answer",
     Math.min(remaining * BUCKETS.answer.share, answerFloor + scale * BUCKETS.answer.share)));
   const progressLimit = Math.floor(scale * BUCKETS.progress.share);
   lines.push(...select(pools.progress, "progress", progressLimit));
-  if (match && !lines.some(line => line.order === match!.order &&
-      (line.text.toLowerCase().includes(needle) || line.action?.args.toLowerCase().includes(needle)))) {
-    const room = Math.floor(scale * focusShare) - match.label.length;
-    if (room >= MIN_EXCERPT) lines.push({...match, text:render(match,room)});
-  }
   const visible = new Set(lines.map(line => line.order));
   let missing = 0, omitted = 0;
   for (const line of pools.evidence) {
@@ -428,7 +417,7 @@ export function handoff(branch: SessionEntry[], end: number, budget: number, foc
   // checkpoint is otherwise mostly empty. Borrow only unallocated space,
   // capped at one progress share (at least one short slot on small cuts).
   let room = Math.min(Math.max(progressLimit, BUCKETS.progress.rest), remaining - gaps.length - cost(lines));
-  const events = eventExcerpts(batches, needle).map(event => ({
+  const events = eventExcerpts(batches).map(event => ({
     label: label(event), order: event.order, priority: Number(event.important),
     text: excerpt(event.text, BUCKETS.progress.first),
   }));
